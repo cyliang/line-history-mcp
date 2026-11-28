@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "./dist/history", "rootDir": "./src/history" },
+  "include": ["src/history/**/*.ts"]
+}

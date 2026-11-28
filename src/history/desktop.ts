@@ -1,0 +1,59 @@
+/** Trusted DB-only adapter. Client queries never invoke this reader. */
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Snapshot } from "./types.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+export type DesktopSnapshot = Snapshot;
+export interface DesktopDiscovery {
+  accountId: string;
+  version: string;
+  conversations: { nativeChatId: string; name: string | null }[];
+}
+export class DesktopReaderError extends Error {
+  constructor(public readonly code: string) { super(code); this.name = "DesktopReaderError"; }
+}
+
+export class DesktopReader {
+  private async run<T>(command: "discover" | "read", ids: string[] = []): Promise<T> {
+    const candidate = join(here, "../../.venv/bin/python3");
+    const python = process.env.LINE_HISTORY_PYTHON ?? (existsSync(candidate) ? candidate : "python3");
+    return new Promise<T>((resolve, reject) => {
+      const child = spawn(python, [join(here, "desktop_reader.py"), command], {
+        stdio: ["pipe", "pipe", "pipe"], timeout: 240_000,
+      });
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      let settled = false;
+      const fail = (code: string) => {
+        if (settled) return;
+        settled = true;
+        child.kill();
+        reject(new DesktopReaderError(code));
+      };
+      child.stdout.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > 128 * 1024 * 1024) fail("SNAPSHOT_TOO_LARGE");
+        else chunks.push(chunk);
+      });
+      // Drain without retaining potentially sensitive Python/native diagnostics.
+      child.stderr.resume();
+      child.stdin.on("error", () => fail("READER_FAILED"));
+      child.on("error", () => fail("READER_UNAVAILABLE"));
+      child.on("close", (status) => {
+        if (settled) return;
+        try {
+          const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (status !== 0 || result.code) fail(typeof result.code === "string" ? result.code : "READER_FAILED");
+          else { settled = true; resolve(result as T); }
+        } catch { fail("READER_FAILED"); }
+      });
+      child.stdin.end(JSON.stringify(ids));
+    });
+  }
+
+  discover(): Promise<DesktopDiscovery> { return this.run("discover"); }
+  read(nativeChatIds: string[]): Promise<DesktopSnapshot> { return this.run("read", nativeChatIds); }
+}

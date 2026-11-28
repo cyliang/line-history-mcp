@@ -1,0 +1,2 @@
+# Only needed for LINE Desktop reads, not text import/MCP queries.
+apsw-sqlite3mc==3.54.1.0

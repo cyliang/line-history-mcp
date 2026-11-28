@@ -1,0 +1,14 @@
+[LINE] Synthetic Group 的聊天記錄
+儲存日期：2026/11/28 12:00
+
+2024/01/02(二)
+09:10	Alex	First line
+Second line
+
+Fourth line
+09:10	Alex	Same minute and text
+09:10	Alex	Same minute and text
+09:11	Blair	[照片]
+2024.01.03 (Wed)
+00:01	Alex	After midnight
+00:02	Blair	[檔案]

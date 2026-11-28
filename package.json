@@ -1,32 +1,35 @@
 {
-  "name": "line-cua-mcp",
+  "name": "line-history-mcp",
   "version": "0.1.0",
-  "description": "macOS LINE Desktop MCP server: background chat-history reads from the local encrypted DB, plus cursor-free UI sends via cua-driver.",
+  "description": "LINE History: local, multi-source LINE history storage and conversation-scoped MCP queries for macOS.",
   "license": "MIT",
   "author": "Dawson",
   "keywords": [
     "mcp",
     "line",
     "macos",
-    "cua-driver",
     "sqlite",
     "model-context-protocol"
   ],
   "type": "module",
-  "bin": "./dist/server.js",
-  "main": "./dist/server.js",
+  "bin": { "line-history": "./dist/history/index.js" },
+  "main": "./dist/history/index.js",
+  "files": ["dist/history/", "helper/", "scripts/build-helper.sh", "scripts/install-helper.sh", "docs/", "requirements-reader.txt", "SECURITY.md", "LICENSE", "NOTICE", "README.md", "README.en.md"],
   "scripts": {
-    "build": "tsc -p tsconfig.json && /usr/bin/swiftc -O src/ocr.swift -o dist/ocr && cp src/linedb.py dist/linedb.py",
-    "dev": "tsx src/server.ts",
-    "probe": "tsx src/probe.ts",
-    "verify": "tsx src/verify-cua.ts",
-    "test": "yarn build && node test/matcher.test.mjs && node test/files.test.mjs && node test/helper.test.mjs && node test/linedb.test.mjs && node test/attachments.test.mjs && node test/search.test.mjs && node test/ocr.test.mjs && python3 test/download-target.test.py",
+    "build": "node scripts/build-history.mjs",
+    "prepack": "npm run build",
+    "dev": "tsx src/history/index.ts",
+    "test": "npm run build && node --test test/history-*.test.mjs",
+    "test:snapshot": "node test/verified-snapshot.test.mjs",
+    "test:reader": ".venv/bin/python test/history-reader.test.py",
+    "build:upstream": "tsc -p tsconfig.json && /usr/bin/swiftc -O src/ocr.swift -o dist/ocr && cp src/linedb.py dist/linedb.py",
+    "test:upstream": "npm run build:upstream && node test/matcher.test.mjs && node test/files.test.mjs && node test/helper.test.mjs && node test/linedb.test.mjs && node test/attachments.test.mjs && node test/search.test.mjs && node test/ocr.test.mjs && python3 test/download-target.test.py",
     "helper:build": "bash scripts/build-helper.sh",
     "helper:install": "bash scripts/install-helper.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.1",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
@@ -34,6 +37,6 @@
     "typescript": "^5.6.3"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13.0"
   }
 }

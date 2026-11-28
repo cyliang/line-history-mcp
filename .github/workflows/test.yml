@@ -1,0 +1,24 @@
+name: Synthetic verification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python3 -m venv .venv
+      - run: .venv/bin/pip install -r requirements-reader.txt
+      - run: npm test
+      - run: npm run test:snapshot
+      - run: npm run test:reader
+      - run: npm pack --dry-run
+      - run: git diff --check

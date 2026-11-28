@@ -11,6 +11,19 @@ dist/
 .pnp.*
 *.log
 
+# LINE History private state (default location is outside the repository).
+.line-history/
+data/
+imports/
+backups/
+*.sqlite*
+*.db
+*.edb*
+*.key
+*.token
+.env
+.env.*
+
 # Python
 __pycache__/
 *.py[cod]

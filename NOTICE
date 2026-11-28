@@ -1,0 +1,9 @@
+LINE History (line-history-mcp) is derived from line-cua-mcp:
+https://github.com/andrew54068/line-cua-mcp
+Upstream baseline: 886341c (2026).
+Original code Copyright (c) 2026 Dawson, MIT license; see LICENSE.
+
+LINE History adds independent multi-source storage, text import, collection,
+authorization and local administration. Upstream source history is retained.
+LINE is a trademark of its respective owners. This independent project is not
+affiliated with or endorsed by LINE or NAVER.

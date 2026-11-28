@@ -1,34 +1,31 @@
-# Contributing
+# Contributing to LINE History
 
-Thanks for your interest. This is a small, macOS-only tool; contributions that
-keep it focused are welcome.
+Read [design](docs/design.md), [security](SECURITY.md) and
+[upstream maintenance](docs/upstream.md). Use npm/package-lock for this product;
+the original yarn.lock is an upstream reference only.
 
-## Setup
-
-```bash
-yarn install
-yarn build            # tsc -> dist/, compiles ocr.swift to dist/ocr, copies linedb.py
-yarn test             # synthetic unit tests, no LINE data or UI (requires a prior `yarn build`)
+```sh
+npm ci
+npm test
+npm run test:snapshot
+# Optional encrypted checks require .venv + requirements-reader.txt.
+npm run test:reader
+git diff --check
 ```
 
-See the README for the full runtime prerequisites (Python venv with
-`apsw-sqlite3mc`, the captured DB key in the keychain, and `cua-driver`).
+`src/history/store.ts` owns transactions, provenance, source state and ACL query
+rules; `importer.ts` parses evidence; `desktop.ts`/`desktop_reader.py` wrap the
+upstream helper/reader; `collector.ts` reconciles; `admin.ts`/`ui.ts` expose local
+administration; `mcp.ts` exposes queries; `index.ts` provides CLI/startup.
+CLI/UI/MCP share the store instead of independent deduplication/ACL logic.
 
-## Layout
+Use fictional synthetic names/data. Do not read real LINE/keychain data or
+change login sessions without explaining steps and obtaining authorization.
+Preserve original evidence and uncertainty. Do not introduce agent/role names,
+private financial writes/workflows, embeddings, screen automation, send tools,
+arbitrary SQL or client-controlled identity.
 
-- `src/server.ts` — MCP stdio server, tool definitions and dispatch.
-- `src/linedb.py` / `src/linedb.ts` — background DB read path (decrypt + query).
-- `src/line.ts` — UI orchestration for `select_chat` / `send_message`.
-- `src/driver.ts` — long-lived `cua-driver` MCP client wrapper.
-- `src/ocr.ts` / `src/ocr.swift` — native Vision OCR, used **only** for send-path
-  header verification.
-- `test/matcher.test.mjs` — pure tests for the send-safety name matcher.
-
-## Conventions
-
-- `dist/` is **generated** (`yarn build`); never edit it by hand and never commit
-  it — it is gitignored.
-- Don't commit personal data: use clearly-fictional names in tests, comments, and
-  docs (e.g. `明`, `小明子`, `Alice`).
-- The send path is the only mutating operation; preserve its safety guards and
-  add tests for any change to the matcher (`namesMatch` / `hasMemberCountBadge`).
+Keep generic upstream helper fixes separate from product changes. Retained
+upstream UI source is not a product runtime/deployment path. `npm run test:upstream`
+is an explicit legacy check; run `npm run build` afterward.
+`dist/` is generated and never committed. Preserve original MIT attribution.
