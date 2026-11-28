@@ -15,6 +15,7 @@
 //   open -W -n -g -j -a "LINE Reader.app" --args <command> ...
 //
 // Commands (DIR: an existing folder owned by you with mode 0700):
+//   verified-snapshot --out DIR [--key-fifo FIFO] verified quiet-window DB/WAL copy
 //   snapshot --out DIR [--key-fifo FIFO]   copy the message DB (+ -wal/-shm) to DIR/m.edb*
 //                                          and, with FIFO (inside DIR), send the DB key
 //   copy --out DIR FILE...                 copy files from LINE's data folder to DIR/f<N>
@@ -283,6 +284,131 @@ static int find_db(const char *db_dir, char *name, size_t cap) {
   return 0;
 }
 
+// A verified snapshot accepts only a quiet interval across BOTH DB and WAL.
+// SQLite may checkpoint or rotate the WAL while the helper runs. A successful
+// per-file copy, or integrity_check on the copy alone, does not prove that the
+// two files belonged to one state. Observe all files before copying, compare
+// copied bytes to their sources, and require identities and nanosecond change
+// timestamps to remain unchanged over the entire interval. A busy source is
+// retried, never handed to a consumer as a consistent snapshot. SHM is a cache
+// of the WAL index and is intentionally regenerated only in the private copy.
+typedef struct { int present; struct stat st; } file_state;
+
+static int same_stat(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+    a->st_size == b->st_size && a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
+    a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
+    a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+    a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+}
+
+static int get_state(const char *path, file_state *s) {
+  memset(s, 0, sizeof *s);
+  if (lstat(path, &s->st)) return errno == ENOENT ? 0 : -1;
+  if (!S_ISREG(s->st.st_mode) || s->st.st_size > MAX_FILE_BYTES) return -1;
+  s->present = 1;
+  return 0;
+}
+
+static int states_match(const char *path, const file_state *before) {
+  file_state after;
+  return !get_state(path, &after) && before->present == after.present &&
+    (!before->present || same_stat(&before->st, &after.st));
+}
+
+static int same_bytes(const char *src, const char *dst) {
+  int a = open(src, O_RDONLY | O_NOFOLLOW);
+  int b = openat(out_fd, dst, O_RDONLY | O_NOFOLLOW);
+  if (a < 0 || b < 0) { if (a >= 0) close(a); if (b >= 0) close(b); return 0; }
+  char x[65536], y[65536];
+  int ok = 1;
+  for (;;) {
+    ssize_t n = read(a, x, sizeof x);
+    if (n < 0) { ok = 0; break; }
+    size_t off = 0;
+    while (off < (size_t)n) {
+      ssize_t m = read(b, y + off, (size_t)n - off);
+      if (m <= 0) { ok = 0; break; }
+      off += (size_t)m;
+    }
+    if (!ok || (n && memcmp(x, y, (size_t)n))) { ok = 0; break; }
+    if (!n) { char extra; ok = read(b, &extra, 1) == 0; break; }
+  }
+  close(a); close(b);
+  return ok;
+}
+
+// Product readers must not silently choose one of several account databases.
+// Legacy snapshot keeps its original discovery semantics for upstream callers.
+static int find_verified_db(const char *db_dir, char *name, size_t cap) {
+  DIR *d = opendir(db_dir);
+  if (!d) return -1;
+  int count = 0;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    if (!is_edb(entry->d_name) || strchr(entry->d_name, '_')) continue;
+    char path[PATH_MAX];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/%s", db_dir, entry->d_name);
+    if (lstat(path, &st) || !S_ISREG(st.st_mode)) continue;
+    count++;
+    strlcpy(name, entry->d_name, cap);
+  }
+  closedir(d);
+  return count == 1 ? 0 : count == 0 ? -1 : -2;
+}
+
+static void cmd_verified_snapshot(const char *fifo) {
+  char db_dir[PATH_MAX], name[NAME_MAX + 1], current[NAME_MAX + 1];
+  snprintf(db_dir, sizeof db_dir, "%s%s", home, DB_REL);
+  int discovered = find_verified_db(db_dir, name, sizeof name);
+  if (discovered) fail(discovered == -2 ? "SOURCE_AMBIGUOUS" : "SOURCE_UNAVAILABLE");
+  static const char *ext[] = {"", "-wal"};
+  char source[2][PATH_MAX], dest[2][32];
+  for (int i = 0; i < 2; i++) {
+    snprintf(source[i], sizeof source[i], "%s/%s%s", db_dir, name, ext[i]);
+    snprintf(dest[i], sizeof dest[i], "m.edb%s", ext[i]);
+  }
+  file_state before[2];
+  int good = 0;
+  for (int attempt = 0; attempt < 3 && !good; attempt++) {
+    for (int i = 0; i < 2; i++) unlinkat(out_fd, dest[i], 0);
+    int ok = 1;
+    for (int i = 0; i < 2; i++) if (get_state(source[i], &before[i])) ok = 0;
+    if (!before[0].present) ok = 0;
+#ifdef LINE_READER_TEST
+    // Only test builds can pause to exercise a concurrent WAL writer.
+    const char *pause = getenv("LINE_READER_TEST_SNAPSHOT_PAUSE_US");
+    if (pause) usleep((useconds_t)strtoul(pause, NULL, 10));
+#endif
+    for (int i = 0; i < 2 && ok; i++)
+      if (before[i].present && copy_into(source[i], dest[i]) < 0) ok = 0;
+    for (int i = 0; i < 2 && ok; i++)
+      if (!states_match(source[i], &before[i]) ||
+          (before[i].present && !same_bytes(source[i], dest[i]))) ok = 0;
+    // Validate all states again after all byte comparisons, so a later WAL
+    // comparison cannot hide a database checkpoint that changed the main DB.
+    for (int i = 0; i < 2 && ok; i++) if (!states_match(source[i], &before[i])) ok = 0;
+    if (find_verified_db(db_dir, current, sizeof current) || strcmp(name, current)) ok = 0;
+    good = ok;
+    if (!good) usleep(50000);
+  }
+  if (!good) {
+    for (int i = 0; i < 2; i++) unlinkat(out_fd, dest[i], 0);
+    fail("SNAPSHOT_BUSY");
+  }
+  char key[128] = "", err[256] = "";
+  int key_ok = fifo ? read_key(key, sizeof key, err, sizeof err) == 0 : 0;
+  if (key_ok) send_key(fifo, key);
+  memset(key, 0, sizeof key);
+  buf b = {0};
+  putraw(&b, "{\"ok\":true,\"db\":\"m.edb\",\"snapshotConsistency\":\"quiet-window-v1\",\"keySent\":");
+  putraw(&b, key_ok ? "true" : "false");
+  if (fifo && !key_ok) { putraw(&b, ",\"keyError\":"); putstr(&b, err); }
+  putraw(&b, "}\n");
+  write_result(&b);
+}
+
 static void cmd_snapshot(const char *fifo) {
   char db_dir[PATH_MAX], name[NAME_MAX + 1], src[PATH_MAX];
   snprintf(db_dir, sizeof db_dir, "%s%s", home, DB_REL);
@@ -372,7 +498,7 @@ int main(int argc, char **argv) {
     else nrest = MAX_FILES + 1;
   }
   if (!out) {
-    fprintf(stderr, "usage: line-reader snapshot|copy|list --out DIR ...\n");
+    fprintf(stderr, "usage: line-reader snapshot|verified-snapshot|copy|list --out DIR ...\n");
     return 2;
   }
 #ifdef LINE_READER_TEST
@@ -389,7 +515,8 @@ int main(int argc, char **argv) {
 
   char data[PATH_MAX], data_real[PATH_MAX];
   snprintf(data, sizeof data, "%s%s", home, DATA_REL);
-  if (!strcmp(cmd, "snapshot") && nrest == 0) cmd_snapshot(fifo);
+  if (!strcmp(cmd, "verified-snapshot") && nrest == 0) cmd_verified_snapshot(fifo);
+  else if (!strcmp(cmd, "snapshot") && nrest == 0) cmd_snapshot(fifo);
   else if (!strcmp(cmd, "copy") || (!strcmp(cmd, "list") && nrest == 1)) {
     if (!realpath(data, data_real)) fail("LINE data folder not found: %s", data);
     if (!strcmp(cmd, "copy")) cmd_copy(nrest, rest, data_real);
