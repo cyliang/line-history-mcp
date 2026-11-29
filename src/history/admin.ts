@@ -85,8 +85,12 @@ export function createAdminServer(store: HistoryStore, adminToken: string, reade
         store.setGrant(a.clientId, a.conversationId, a.enabled); result = { ok: true };
       } else if (path === '/api/imports/preview') {
         const a = z.object({ conversationId: short, fileName: short, contentBase64: z.string().max(14_000_000), timeZone: short }).strict().parse(data);
-        if (!a.fileName.toLowerCase().endsWith('.txt') || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(a.contentBase64)) throw new Error('INVALID_TEXT_FILE');
+        if (!a.fileName.toLowerCase().endsWith('.txt') || a.contentBase64.length % 4 !== 0) throw new Error('INVALID_TEXT_FILE');
         const bytes = Buffer.from(a.contentBase64, 'base64');
+        // Buffer's decoder is deliberately permissive. A canonical round trip
+        // rejects invalid symbols/padding without a repeated-group regular
+        // expression whose stack can overflow on otherwise valid large files.
+        if (bytes.toString('base64') !== a.contentBase64) throw new Error('INVALID_TEXT_FILE');
         if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw new Error('FILE_SIZE_LIMIT');
         const parsed = parseExport(bytes, a.timeZone);
         result = store.previewImport(a.conversationId, { bytes, fileName: a.fileName.replace(/^.*[\\/]/, ''), hash: createHash('sha256').update(bytes).digest('hex'), parserVersion: PARSER_VERSION, timeZone: a.timeZone, messages: parsed.messages, issues: parsed.issues });

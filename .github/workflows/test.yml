@@ -20,5 +20,6 @@ jobs:
       - run: npm test
       - run: npm run test:snapshot
       - run: npm run test:reader
+      - run: npm run test:launchservices
       - run: npm pack --dry-run
       - run: git diff --check

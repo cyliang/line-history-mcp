@@ -89,7 +89,12 @@ async function main(): Promise<void> {
       }
       case 'import-confirm': out(store.confirmImport(required(0))); break;
       case 'import-withdraw': out(store.withdrawImport(required(0))); break;
-      case 'status': out({ accounts: store.accounts(), conversations: store.adminConversations(), sources: store.sources(), batches: store.batches() }); break;
+      case 'status': out({
+        accountCount: store.accounts().length,
+        conversations: store.adminConversations().map(({ id, collected }) => ({ id, collected })),
+        sources: store.sources().map(({ id, state, lastSuccess, lastAttempt, errorCode }) => ({ id, state, lastSuccess, lastAttempt, errorCode })),
+        batches: store.batches({ summary: true }).map(({ id, state, count, issueCount, candidateCount }) => ({ id, state, count, issueCount, candidateCount })),
+      }); break;
       case 'backup': store.backup(resolve(required(0))); out({ ok: true }); break;
       default: throw new Error('UNKNOWN_COMMAND');
     }

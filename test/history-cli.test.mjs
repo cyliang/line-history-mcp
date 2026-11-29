@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { HistoryStore } from '../dist/history/store.js';
+
+test('CLI initialization, text import, grants, private diagnostics and backup work without a Desktop source', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'history-cli-test-'));
+  const home = join(folder, 'state');
+  const entry = resolve('dist/history/index.js');
+  const env = { ...process.env, LINE_HISTORY_HOME: home, LINE_HISTORY_CLIENT_TOKEN: '' };
+  const call = (...args) => spawnSync(process.execPath, [entry, ...args], { env, encoding: 'utf8', timeout: 10_000 });
+  const json = (...args) => { const result = call(...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  try {
+    const missing = call('mcp');
+    assert.notEqual(missing.status, 0); assert.match(missing.stderr, /CLIENT_CREDENTIAL_REQUIRED/);
+    assert.equal(existsSync(home), false, 'MCP never initializes new administrative state');
+    assert.equal(call('init').status, 0);
+    const tokenPath = join(home, 'admin.token'), token = readFileSync(tokenPath, 'utf8');
+    assert.equal(statSync(home).mode & 0o777, 0o700);
+    assert.equal(statSync(tokenPath).mode & 0o777, 0o600);
+    assert.equal(statSync(join(home, 'history.sqlite')).mode & 0o777, 0o600);
+    assert.equal(call('init').status, 0); assert.equal(readFileSync(tokenPath, 'utf8'), token, 'repeat init preserves credentials');
+
+    const account = json('account-create', 'PRIVATE_SYNTHETIC_ACCOUNT');
+    const conversation = json('conversation-create', account.id, 'PRIVATE_SYNTHETIC_CONVERSATION');
+    const file = join(folder, 'PRIVATE_SYNTHETIC_FILE.txt');
+    writeFileSync(file, '2026/01/01\n08:00\tPrivate sender\tPRIVATE_SYNTHETIC_MESSAGE\nsecond line\n');
+    const preview = json('import-preview', conversation.id, file, 'UTC');
+    assert.equal(preview.state, 'preview'); assert.equal(preview.count, 1);
+    assert.equal(json('import-confirm', preview.id).state, 'confirmed');
+    assert.equal(json('import-preview', conversation.id, file, 'UTC').id, preview.id);
+    const client = json('client-create', 'PRIVATE_SYNTHETIC_CLIENT');
+    json('grant', client.id, conversation.id, 'on');
+    const status = json('status');
+    assert.equal(status.accountCount, 1); assert.equal(status.batches[0].count, 1);
+    assert.equal(JSON.stringify(status).includes('PRIVATE_SYNTHETIC'), false, 'general diagnostics omit names, filenames and message samples');
+    assert.equal(JSON.stringify(status).includes(client.token), false);
+    assert.equal(JSON.stringify(status).includes(token.trim()), false);
+
+    const backup = join(folder, 'backup.sqlite'); json('backup', backup);
+    assert.equal(statSync(backup).mode & 0o777, 0o600);
+    const restored = new HistoryStore(backup);
+    try {
+      const principal = restored.authenticate(client.token);
+      assert.equal(restored.search(principal).items[0].text, 'PRIVATE_SYNTHETIC_MESSAGE\nsecond line');
+    } finally { restored.close(); }
+    json('import-withdraw', preview.id);
+    assert.equal(json('status').batches[0].state, 'withdrawn');
+    json('client-revoke', client.id);
+    const revoked = spawnSync(process.execPath, [entry, 'mcp'], { env: { ...env, LINE_HISTORY_CLIENT_TOKEN: client.token }, encoding: 'utf8', timeout: 10_000 });
+    assert.notEqual(revoked.status, 0); assert.match(revoked.stderr, /UNAUTHORIZED/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});

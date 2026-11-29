@@ -1,6 +1,6 @@
 /** LINE text exports are evidence, not an authoritative replacement for the
  * Desktop database. Keep every occurrence, including unsupported records. */
-export const PARSER_VERSION = "line-txt-tab/1";
+export const PARSER_VERSION = "line-txt-tab/2";
 
 export interface ParsedMessage {
   ordinal: number;
@@ -23,9 +23,10 @@ export interface ParsedExport {
   format: string;
 }
 
-type DateParts = { year: number; month: number; day: number; hour: number; minute: number };
+type DateParts = { year: number; month: number; day: number; hour: number; minute: number; second?: number };
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const DATE_HEADER = /^(\d{4})[/.](\d{1,2})[/.](\d{1,2})(?:\s*[（(][^）)\r\n]+[）)])?\s*$/;
+const DATE_HEADER = /^(\d{4})([/.])(\d{1,2})\2(\d{1,2})(?:\s*[（(][^）)\r\n]+[）)])?\s*$/;
+const DATE_LIKE = /^\[?\d{4}[/.年\-]\d{1,2}[/.月\-]\d{1,2}/;
 const MESSAGE = /^(\d{1,2}):(\d{2})\t([^\t]+)\t(.*)$/;
 const ATTACHMENTS = new Set([
   "[照片]", "[圖片]", "[影片]", "[語音訊息]", "[語音]", "[貼圖]", "[檔案]",
@@ -47,13 +48,13 @@ function decode(bytes: Uint8Array): string {
 function utc(parts: DateParts): number {
   const date = new Date(0);
   date.setUTCFullYear(parts.year, parts.month - 1, parts.day);
-  date.setUTCHours(parts.hour, parts.minute, 0, 0);
+  date.setUTCHours(parts.hour, parts.minute, parts.second ?? 0, 0);
   return date.getTime();
 }
 
 function validCalendar(parts: DateParts): boolean {
   const date = new Date(utc(parts));
-  return parts.month >= 1 && parts.month <= 12 && parts.day >= 1 && parts.day <= 31 &&
+  return parts.year >= 1 && parts.month >= 1 && parts.month <= 12 && parts.day >= 1 && parts.day <= 31 &&
     parts.hour >= 0 && parts.hour <= 23 && parts.minute >= 0 && parts.minute <= 59 &&
     date.getUTCFullYear() === parts.year && date.getUTCMonth() + 1 === parts.month &&
     date.getUTCDate() === parts.day;
@@ -66,7 +67,7 @@ function localTimestamp(parts: DateParts, formatter: Intl.DateTimeFormat, offset
   const target = utc(parts);
   const rendered = (timestamp: number): DateParts => {
     const p = Object.fromEntries(formatter.formatToParts(timestamp).map(part => [part.type, part.value]));
-    return { year: Number(p.year), month: Number(p.month), day: Number(p.day), hour: Number(p.hour), minute: Number(p.minute) };
+    return { year: Number(p.year), month: Number(p.month), day: Number(p.day), hour: Number(p.hour), minute: Number(p.minute), second: Number(p.second) };
   };
   const dayKey = `${parts.year}-${parts.month}-${parts.day}`;
   let offsets = offsetCache.get(dayKey);
@@ -82,7 +83,7 @@ function localTimestamp(parts: DateParts, formatter: Intl.DateTimeFormat, offset
   }
   const candidates = offsets.map(offset => target - offset).filter(candidate => {
     const value = rendered(candidate);
-    return (["year", "month", "day", "hour", "minute"] as const).every(key => value[key] === parts[key]);
+    return (["year", "month", "day", "hour", "minute"] as const).every(key => value[key] === parts[key]) && value.second === 0;
   });
   if (candidates.length !== 1) return { timestamp: null, issue: candidates.length ? "ambiguous_local_time" : "nonexistent_local_time" };
   return { timestamp: candidates[0] };
@@ -93,7 +94,7 @@ export function parseExport(bytes: Uint8Array, timeZone: string): ParsedExport {
   try {
     formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone, year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
     });
     formatter.format(0);
   } catch { throw new Error("invalid_time_zone"); }
@@ -125,16 +126,27 @@ export function parseExport(bytes: Uint8Array, timeZone: string): ParsedExport {
   // does not invent an additional empty continuation line.
   const lines = input.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g) ?? [];
   if (lines.at(-1) === "") lines.pop();
-  for (const raw of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const raw = lines[lineIndex];
     lineNumber++;
     const line = raw.replace(/(?:\r\n|\n|\r)$/, "");
     const header = DATE_HEADER.exec(line);
     if (header) {
       finish();
-      date = { year: Number(header[1]), month: Number(header[2]), day: Number(header[3]), raw: line };
+      date = { year: Number(header[1]), month: Number(header[3]), day: Number(header[4]), raw: line };
       if (!validCalendar({ ...date, hour: 0, minute: 0 })) {
         unsupported(raw, line, "invalid_date_header");
         date = null;
+      } else {
+        // A date-looking continuation is ambiguous without a following
+        // time-record boundary. Preserve it as evidence instead of silently
+        // dropping it or changing the date of later messages.
+        let next = lineIndex + 1;
+        while (next < lines.length && !lines[next].trim()) next++;
+        if (next >= lines.length || !/^\d{1,2}:\d{2}\t/.test(lines[next])) {
+          unsupported(raw, line, "ambiguous_date_header");
+          date = null;
+        }
       }
       continue;
     }
@@ -161,8 +173,9 @@ export function parseExport(bytes: Uint8Array, timeZone: string): ParsedExport {
 
     // These look like records in other export grammars, or tab-separated
     // system notices. Do not fold them into a previous person's message.
-    if (/^(?:\[?\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}|\[?\d{1,2}:\d{2}|(?:上午|下午|AM\b|PM\b))/i.test(line) || line.includes("\t")) {
+    if (DATE_LIKE.test(line) || /^(?:\[?\d{1,2}:\d{2}|(?:上午|下午|AM\b|PM\b))/i.test(line) || line.includes("\t")) {
       unsupported(raw, line, "unsupported_record_format");
+      if (DATE_LIKE.test(line)) date = null;
       continue;
     }
     // Known export file preamble is metadata, not a fabricated system message.

@@ -33,6 +33,10 @@ It runs the collector every 60 seconds, only for explicitly enabled native
 conversations. It does not install a login item or launch daemon. Keep the
 process running when continuous collection is wanted. `sync` performs one
 pass. Run `--help` for the administrative CLI equivalents.
+`status` prints counts, stable internal IDs and fixed diagnostic codes; it omits
+conversation/account labels, import filenames and message samples. Detailed
+history and import previews are available only through explicit query/preview
+operations and the authenticated management page.
 
 ## Text-first workflow
 
@@ -55,6 +59,14 @@ in multiline messages. Strictly decode; do not silently replace corrupt bytes.
 Only 24-hour times are parsed. iOS bracket/AM-PM/localized variants and system
 events remain unsupported records until samples establish their grammar.
 No actual phone export was used to validate this release.
+
+Parser `line-txt-tab/2` resets date context at unsupported or ambiguous date
+boundaries, preserving those lines as unsupported records instead of carrying
+an earlier day's timestamp forward. A date line without a following timed
+record is ambiguous. A multiline body that exactly imitates a valid date and
+timed-record boundary cannot be unambiguously distinguished from a real export
+boundary; the original bytes remain available as evidence. A version change
+creates a separate batch, so review old batches before reparsing a file.
 
 Times have minute precision and a user-declared IANA zone. Invalid dates,
 nonexistent/ambiguous DST times and missing time/sender facts remain explicit
@@ -130,6 +142,14 @@ account. Transient snapshot contention and generic read failures retry on the
 next pass. A killed worker lease expires within five minutes. Checkpoint and
 last-success do not advance after failure.
 
+Source discovery distinguishes `SOURCE_DIRECTORY_MISSING` (the supported
+directory does not exist), `SOURCE_ACCESS_DENIED` (macOS/filesystem denied
+access), `SOURCE_DATABASE_MISSING` (no eligible main DB in a readable
+directory), and `SOURCE_AMBIGUOUS` (multiple candidates). These diagnostics do
+not prove cloud/login state. The reader never compensates by choosing the
+largest file or guessing a different account's database. A helper launch failure
+also stops the source; a bounded helper timeout can retry.
+
 **Known feasibility boundary:** a retained readable DB/profile cannot prove
 that LINE is currently logged in. Detectable missing/changed profiles stop;
 logout that leaves identical local evidence, cloud sync progress and remote
@@ -181,7 +201,11 @@ observations and known gaps. Citations are identifiers, not network URLs.
 Pagination cursors are signed and tied to the authenticated client, ACL,
 query and authorized data revisions. Revocation invalidates existing cursors
 and future reads in running processes. Data changes may require restarting
-pagination. No result cache is maintained. Previously delivered data cannot
+pagination; unchanged sync heartbeats only refresh source observation metadata
+and preserve cursors. Ordering is unknown-time records first, then timestamp
+and stable insertion sequence. The ordering upgrade makes earlier-version
+message cursors stale without changing message IDs or raw evidence.
+No result cache is maintained. Previously delivered data cannot
 be recalled. See [SECURITY.md](../SECURITY.md) for the OS trust boundary.
 
 ## Retention, deletion and backup

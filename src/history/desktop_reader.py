@@ -170,11 +170,23 @@ def read_verified(upstream, chat_ids):
             try:
                 result = upstream.run_helper(["verified-snapshot"] + (["--key-fifo", fifo] if fifo else []), folder)
             except SystemExit as exc:
-                if "SOURCE_AMBIGUOUS" in str(exc):
-                    raise ReaderError("SOURCE_AMBIGUOUS") from None
-                if "SNAPSHOT_BUSY" in str(exc):
-                    raise ReaderError("SNAPSHOT_BUSY") from None
-                if "unknown command" in str(exc):
+                try:
+                    failure = json.loads(str(exc))
+                except ValueError:
+                    failure = {}
+                fixed_codes = {"HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT", "SOURCE_DIRECTORY_MISSING",
+                               "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING", "SOURCE_AMBIGUOUS", "SNAPSHOT_BUSY"}
+                helper_code = failure.get("code") if isinstance(failure, dict) else None
+                helper_error = failure.get("error") if isinstance(failure, dict) else None
+                if isinstance(helper_code, str) and helper_code in fixed_codes:
+                    raise ReaderError(helper_code) from None
+                # Upstream run_helper wraps the helper's error with this exact
+                # prefix. Match only known categories, never paths/names or
+                # arbitrary fragments from a native error diagnostic.
+                if isinstance(helper_error, str) and helper_error.removeprefix("LINE Reader: ") in fixed_codes:
+                    raise ReaderError(helper_error.removeprefix("LINE Reader: ")) from None
+                if helper_error in ("LINE Reader: unknown command or arguments: verified-snapshot",
+                                    "unknown command or arguments: verified-snapshot"):
                     raise ReaderError("HELPER_UPGRADE_REQUIRED") from None
                 raise ReaderError("SOURCE_UNAVAILABLE") from None
             if result.get("snapshotConsistency") != "quiet-window-v1":

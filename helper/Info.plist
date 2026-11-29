@@ -25,6 +25,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppDataUsageDescription</key>
-	<string>Copies LINE Desktop's local chat database and attachment cache into a private temporary folder so line-sync and the LINE MCP can read them. Read-only: LINE Reader does not change LINE data or use the network.</string>
+	<string>Copies LINE Desktop's local chat database and attachment cache into a private temporary folder for local history tools. Read-only: LINE Reader does not change LINE data or use the network.</string>
 </dict>
 </plist>

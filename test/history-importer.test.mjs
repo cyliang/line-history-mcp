@@ -19,7 +19,7 @@ test("tab export retains multiline and repeated same-minute occurrences", () => 
   assert.equal(result.messages[3].contentType, "attachment_placeholder");
   assert.equal(result.messages[3].text, "[照片]");
   assert.equal(result.messages[5].contentType, "attachment_placeholder");
-  assert.match(PARSER_VERSION, /\/1$/);
+  assert.equal(PARSER_VERSION, 'line-txt-tab/2');
 });
 
 test("raw records preserve original CRLF while parsed multiline text uses newlines", () => {
@@ -71,4 +71,35 @@ test("unsupported records are preserved and not attributed to an adjacent sender
   assert.match(result.messages[3].raw, /other export grammar/);
   assert.equal(result.messages[3].contentType, "unsupported");
   assert.equal(parse("[2024/01/02, 09:12:00] Blair: unsupported\n").format, "unsupported");
+});
+
+test("unsupported date boundaries cannot silently reuse the previous day's date", () => {
+  for (const boundary of ['2024/01.03', '2024-01-03', '2024年01月03日']) {
+    const result = parse(`2024/01/02\n09:10\tAlex\tknown day\n${boundary}\n09:11\tBlair\tunknown day\n`);
+    assert.equal(result.messages[1].contentType, 'unsupported');
+    assert.equal(result.messages[1].raw, boundary + '\n');
+    assert.equal(result.messages[2].timestamp, null);
+    assert.deepEqual(result.messages[2].issues, ['missing_date_header']);
+  }
+});
+
+test("date-like multiline content is retained explicitly when it lacks a time-record boundary", () => {
+  const result = parse('2024/01/02\n09:10\tAlex\tPossible meeting dates:\n2024/01/03\nPlease choose one.\n09:11\tBlair\tdate uncertain now\n');
+  assert.equal(result.messages[1].text, '2024/01/03');
+  assert.equal(result.messages[1].raw, '2024/01/03\n');
+  assert.equal(result.messages[1].contentType, 'unsupported');
+  assert.deepEqual(result.messages[1].issues, ['ambiguous_date_header']);
+  assert.equal(result.messages.at(-1).timestamp, null);
+  // A real header can precede an unsupported time-stamped system event.
+  const system = parse('2024/01/02\n09:10\tBlair joined\n09:11\tAlex\thi\n');
+  assert.equal(system.messages[0].contentType, 'unsupported');
+  assert.equal(system.messages[1].timestamp, Date.parse('2024-01-02T09:11:00+08:00'));
+});
+
+test("minute timestamps resolve to the beginning of the local minute with historical second offsets", () => {
+  const result = parseExport(Buffer.from('1900/01/02\n09:10\tAlex\thistorical\n'), 'Europe/Paris');
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(result.messages[0].timestamp).map(p => [p.type, p.value]));
+  assert.equal(parts.hour, '09');
+  assert.equal(parts.minute, '10');
+  assert.equal(parts.second, '00');
 });

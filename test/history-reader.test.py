@@ -53,6 +53,33 @@ def database():
 
 
 class ExtractionTests(unittest.TestCase):
+    def test_launch_error_categories_survive_product_adapter(self):
+        for code in ("HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT"):
+            def unavailable(_args, _folder):
+                raise SystemExit(json.dumps({"error": "sanitized launch failure", "code": code}))
+            fake = types.SimpleNamespace(run_helper=unavailable)
+            with patch.dict(os.environ, {"LINE_DB_KEY": "00112233445566778899aabbccddeeff"}, clear=True):
+                with self.assertRaisesRegex(reader.ReaderError, code):
+                    reader.read_verified(fake, ["cSynthetic"])
+
+    def test_source_discovery_categories_survive_product_adapter_exactly(self):
+        categories = ("SOURCE_DIRECTORY_MISSING", "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING", "SOURCE_AMBIGUOUS", "SNAPSHOT_BUSY")
+        for category in categories:
+            for envelope in ({"error": category}, {"error": "LINE Reader: " + category},
+                             {"error": "sanitized source failure", "code": category}):
+                def unavailable(_args, _folder):
+                    raise SystemExit(json.dumps(envelope))
+                fake = types.SimpleNamespace(run_helper=unavailable)
+                with patch.dict(os.environ, {"LINE_DB_KEY": "00112233445566778899aabbccddeeff"}, clear=True):
+                    with self.assertRaisesRegex(reader.ReaderError, "^" + category + "$"):
+                        reader.read_verified(fake, ["cSynthetic"])
+        # Diagnostic prose containing a category is not a trusted code.
+        def prose(_args, _folder):
+            raise SystemExit(json.dumps({"error": "private path with SOURCE_ACCESS_DENIED in its name"}))
+        with patch.dict(os.environ, {"LINE_DB_KEY": "00112233445566778899aabbccddeeff"}, clear=True):
+            with self.assertRaisesRegex(reader.ReaderError, "^SOURCE_UNAVAILABLE$"):
+                reader.read_verified(types.SimpleNamespace(run_helper=prose), ["cSynthetic"])
+
     def test_selected_ids_and_provenance(self):
         with database() as con:
             discovery = reader.extract(con, upstream)

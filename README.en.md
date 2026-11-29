@@ -78,6 +78,10 @@ npm test
 npm run test:snapshot
 # After installing .venv and requirements-reader.txt:
 npm run test:reader
+# Synthetic LaunchServices path on macOS:
+npm run test:launchservices
+# Local tarball installation (fetches runtime dependencies from npm):
+npm run test:package
 npm audit
 npm pack --dry-run
 ```

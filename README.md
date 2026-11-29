@@ -84,6 +84,10 @@ npm test
 npm run test:snapshot
 # 安裝 .venv 與 requirements-reader.txt 後：
 npm run test:reader
+# macOS 合成 LaunchServices 完整流程：
+npm run test:launchservices
+# 本機套件安裝驗證（會向 npm 取得執行期依賴）：
+npm run test:package
 npm audit
 npm pack --dry-run
 ```

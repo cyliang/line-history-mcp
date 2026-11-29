@@ -90,6 +90,8 @@ test('invalid management inputs fail without private diagnostics or state writes
   const invalid = [
     { ...base, fileName: 'export.sqlite' },
     { ...base, contentBase64: '%%%not-base64%%%' },
+    { ...base, contentBase64: 'Zh==' },
+    { ...base, contentBase64: 'Zg==\n' },
     { ...base, contentBase64: Buffer.from([0xff]).toString('base64') },
     { ...base, timeZone: '/private/synthetic-secret-timezone' },
     { ...base, clientId: 'forged-client' },
@@ -103,6 +105,18 @@ test('invalid management inputs fail without private diagnostics or state writes
   assert.equal((await f.call('/api/accounts', undefined, { raw: '{invalid' })).value.error, 'INVALID_JSON');
   assert.equal((await f.call('/api/accounts', {}, { headers: { 'Content-Type': 'text/plain' } })).value.error, 'JSON_REQUIRED');
   assert.equal(f.store.batches().length, 0);
+});
+
+test('large canonical text uploads remain valid within the advertised file limit', async t => {
+  const f = await fixture(t);
+  const account = f.store.createAccount('Synthetic Account');
+  const conversation = f.store.createConversation(account.id, 'Synthetic Conversation');
+  const source = Buffer.from('2024/01/02\n09:10\tAlex\t' + 'x'.repeat(8 * 1024 * 1024) + '\n');
+  const preview = await f.call('/api/imports/preview', { conversationId: conversation.id, fileName: 'large-synthetic.txt', timeZone: 'Asia/Taipei', contentBase64: source.toString('base64') });
+  assert.equal(preview.status, 200, JSON.stringify(preview.value));
+  assert.equal(preview.value.count, 1);
+  assert.equal(preview.value.sample[0].textTruncated, true);
+  assert.equal(f.store.originalFile(preview.value.id).bytes.length, source.length);
 });
 
 test('malformed request targets and non-API mutation aliases do not execute operations', async t => {

@@ -17,12 +17,16 @@ export class DesktopReaderError extends Error {
 }
 
 export class DesktopReader {
+  constructor(private readonly timeoutMs = 240_000) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 240_000) throw new DesktopReaderError("INVALID_READER_TIMEOUT");
+  }
+
   private async run<T>(command: "discover" | "read", ids: string[] = []): Promise<T> {
     const candidate = join(here, "../../.venv/bin/python3");
     const python = process.env.LINE_HISTORY_PYTHON ?? (existsSync(candidate) ? candidate : "python3");
     return new Promise<T>((resolve, reject) => {
       const child = spawn(python, [join(here, "desktop_reader.py"), command], {
-        stdio: ["pipe", "pipe", "pipe"], timeout: 240_000,
+        stdio: ["pipe", "pipe", "pipe"], timeout: this.timeoutMs,
       });
       const chunks: Buffer[] = [];
       let bytes = 0;
@@ -42,8 +46,9 @@ export class DesktopReader {
       child.stderr.resume();
       child.stdin.on("error", () => fail("READER_FAILED"));
       child.on("error", () => fail("READER_UNAVAILABLE"));
-      child.on("close", (status) => {
+      child.on("close", (status, signal) => {
         if (settled) return;
+        if (signal) { fail("HELPER_TIMEOUT"); return; }
         try {
           const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           if (status !== 0 || result.code) fail(typeof result.code === "string" ? result.code : "READER_FAILED");

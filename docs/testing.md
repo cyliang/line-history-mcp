@@ -11,6 +11,10 @@ npm run test:snapshot
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-reader.txt
 npm run test:reader
+# macOS LaunchServices-enabled session (synthetic test helper only):
+npm run test:launchservices
+# Installs the local tarball into a disposable prefix; npm registry access:
+npm run test:package
 npm audit
 npm pack --dry-run
 ```
@@ -24,10 +28,17 @@ npm pack --dry-run
 | history-store interruption/concurrency | SQLite write failure rollback; actual SIGKILL in a transaction; two-process collection opt-out and stale-lease races |
 | history-admin | separate admin auth, Host/Origin, malformed paths, JSON bounds/safe errors, preview/confirm/reimport/withdraw/delete |
 | history-integration | actual SDK client → stdio child server → SQLite → ACL reply; live revoke; collector retry/stop/resume and late history |
+| history-cli | real CLI init/import/grant/withdraw/backup lifecycle; private status summaries; repeated init preserves credentials |
 
 The store suite also checks concurrent confirm/withdraw/reimport/binding,
 atomic batch deletion failure, scoped health/coverage pagination and explicit
-message/provenance truncation. A browser smoke check with isolated fictional
+message/provenance truncation. Restart checks cover reading an existing store
+under a concurrent write lock, interrupted initialization, incompatible schema,
+corrupt signing keys and bounded metadata while preserving original evidence.
+Pagination checks cover unknown-time and equal-time boundaries, heartbeat
+continuation, substantive-change invalidation and SQLite query plans using the
+existing conversation/time index rather than sorting all of a conversation.
+A browser smoke check with isolated fictional
 data verified admin sign-in, grant state, readable multiline batch samples and
 the rendered management layout without console errors. It did not invoke a
 real Desktop source.
@@ -44,11 +55,27 @@ schema/account/key failures and temporary-file cleanup. Running the Python
 file without APSW explicitly skips encrypted integration; a skip is not
 success for that path. CI installs the dependency and tests it on macOS.
 
-`test:upstream` retains legacy checks. During development its helper suite
-passed 12 direct-native checks but the final LaunchServices `open` check did
-not produce a result in this environment. The new direct-native/encrypted
-checks pass independently; this does not establish permissions or operation
-on a user's actual LINE installation.
+`test:launchservices` is an explicit opt-in synthetic test. It exercises the
+complete TypeScript → Python → upstream LaunchServices `open` → temporary test
+helper → FIFO synthetic key → AES encrypted DB/WAL path, checking discovery,
+selected-only multiline extraction, missing key and missing chat. It never
+uses the production helper, real home data or Keychain. Without its environment
+flag the test reports a skip in the ordinary Node suite.
+
+The previously failing LaunchServices check was caused by managed sandbox
+denial (`kLSNoExecutableErr`), not a missing test executable. The complete
+synthetic product path and all 13 legacy helper checks pass in an approved
+LaunchServices-enabled execution context. The upstream launcher now reports
+launch failure immediately, rather than spending another three minutes
+waiting for a result that cannot arrive. Unit tests also cover nonzero launch,
+timeout and missing-result diagnostics. These checks do not establish real
+LINE permissions, schema compatibility or session state.
+
+`test:package` builds a local tarball, checks its allowlisted files, installs it
+with runtime dependencies into a private temporary prefix, and verifies the
+installed executable's initialization, import, MCP read and live revocation.
+It may contact npm for dependencies; it does not publish or modify installed
+services. Its disposable state is removed afterward.
 
 Before real acceptance, separately explain/authorize the source version,
 key reuse/capture procedure, permission prompts and any session impact. Test

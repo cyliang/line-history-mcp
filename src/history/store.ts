@@ -11,6 +11,22 @@ type Row = Record<string, any>;
 type PageOptions = { limit?: number; cursor?: string };
 const TEXT_LIMIT = 16000;
 const clipped = (text: string | null, limit = TEXT_LIMIT) => ({ text: text === null ? null : text.slice(0, limit), textTruncated: text !== null && text.length > limit, originalLength: text?.length ?? 0 });
+const FIELD_LIMITS = { sender: 512, senderId: 512, nativeId: 512, timeText: 512, timeZone: 200, contentType: 200 };
+function publicMessageFields(p: ParsedMessage, nativeId: string | null = p.nativeId ?? null) {
+  const original = { sender: p.sender, senderId: p.senderId ?? null, nativeId,
+    timeText: p.timeText, timeZone: p.timeZone, contentType: p.contentType };
+  const fields: Record<string, string | null> = {}, originalLengths: Record<string, number> = {};
+  let metadataTruncated = false;
+  for (const key of Object.keys(original) as Array<keyof typeof original>) {
+    const value = original[key]; originalLengths[key] = value?.length ?? 0;
+    fields[key] = value === null ? null : value.slice(0, FIELD_LIMITS[key]);
+    if (value !== null && value.length > FIELD_LIMITS[key]) metadataTruncated = true;
+  }
+  const issueRows = p.issues.slice(0, 100), issuesTruncated = p.issues.length > 100 || issueRows.some(issue => issue.length > 200);
+  return { ...fields, ...clipped(p.text), metadataTruncated: metadataTruncated || issuesTruncated, originalLengths,
+    issues: issueRows.map(issue => issue.slice(0, 200)), issuesTruncated, issueCount: p.issues.length,
+    issueOriginalLengths: issueRows.map(issue => issue.length) };
+}
 const now = () => new Date().toISOString();
 const digest = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
 const json = (s: unknown) => JSON.stringify(s);
@@ -21,31 +37,23 @@ const pageLimit = (value = 50) => {
   return value;
 };
 const idRequired = (value: string) => { if (!value || value.length > 256) fail("invalid_id"); };
-const PROJECT = `SELECT m.id, m.conversation_id, m.native_id, m.rowid AS sequence,
+const PROJECT = `SELECT m.id, m.conversation_id, m.native_id, m.sequence,m.sort_time,
   o.id AS observation_id, o.payload, o.visibility FROM messages m JOIN observations o ON o.id=(
   SELECT x.id FROM observations x WHERE x.message_id=m.id AND x.current=1
   ORDER BY (x.kind='desktop') DESC,x.acquired_at DESC,x.rowid DESC LIMIT 1)`;
 
-/** Trusted service storage. Administrators call mutation methods; MCP adapters
- * authenticate a credential once and pass only the resulting principal to the
- * query methods. The OS user running this service can access this database. */
-export class HistoryStore {
-  private db: DatabaseSync;
-  private cursorKey: Buffer;
-  constructor(path: string) {
-    if (path !== ":memory:") {
-      const dir = dirname(path);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const directory = lstatSync(dir);
-      if (directory.isSymbolicLink() || !directory.isDirectory() || (directory.mode & 0o077) !== 0) fail("unsafe_state_directory");
-      if (existsSync(path) && lstatSync(path).isSymbolicLink()) fail("unsafe_database_path");
-    }
-    this.db = new DatabaseSync(path);
-    if (path !== ":memory:") chmodSync(path, 0o600);
-    this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;`);
-    const version = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
-    if (version > 1) { this.db.close(); fail("unsupported_store_schema"); }
-    this.db.exec(`
+const REQUIRED_COLUMNS: Record<string, string[]> = {
+  meta: ["key", "value"], accounts: ["id", "label", "native_id"],
+  conversations: ["id", "account_id", "name", "native_chat_id", "collected"],
+  clients: ["id", "label", "token_hash", "active", "acl_version", "data_version"],
+  grants: ["client_id", "conversation_id"], artifacts: ["hash", "bytes"],
+  batches: ["id", "conversation_id", "file_name", "hash", "parser_version", "time_zone", "state", "acquired_at", "parsed", "issues", "candidates", "message_count", "range_start", "range_end", "issue_count", "candidate_count"],
+  sources: ["id", "account_id", "native_account_id", "state", "last_success", "last_attempt", "error_code", "checkpoint", "lease_token", "lease_until", "last_version"],
+  messages: ["sequence", "id", "conversation_id", "native_id", "sort_time"],
+  observations: ["id", "message_id", "kind", "reference", "batch_id", "source_id", "version", "acquired_at", "last_seen", "ordinal", "payload", "payload_hash", "current", "visibility", "last_seen_ordinal"],
+  candidate_links: ["message_id", "candidate_id", "reason"],
+};
+const SCHEMA_V1 = `
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL,native_id TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -76,10 +84,61 @@ export class HistoryStore {
         candidate_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,reason TEXT NOT NULL,
         PRIMARY KEY(message_id,candidate_id));
       PRAGMA user_version=1;
-    `);
-    this.db.prepare("INSERT OR IGNORE INTO meta VALUES('cursor_key',?)").run(randomBytes(32).toString("hex"));
-    this.cursorKey = Buffer.from(String(this.get("SELECT value FROM meta WHERE key='cursor_key'")!.value), "hex");
+    `;
+
+/** Trusted service storage. Administrators call mutation methods; MCP adapters
+ * authenticate a credential once and pass only the resulting principal to the
+ * query methods. The OS user running this service can access this database. */
+export class HistoryStore {
+  private db: DatabaseSync;
+  private cursorKey: Buffer;
+  constructor(path: string) {
+    if (path !== ":memory:") {
+      const dir = dirname(path);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const directory = lstatSync(dir);
+      if (directory.isSymbolicLink() || !directory.isDirectory() || (directory.mode & 0o077) !== 0) fail("unsafe_state_directory");
+      if (existsSync(path) && lstatSync(path).isSymbolicLink()) fail("unsafe_database_path");
+    }
+    this.db = new DatabaseSync(path);
+    if (path !== ":memory:") chmodSync(path, 0o600);
+    try {
+      this.db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;");
+      const version = Number(this.get("PRAGMA user_version")!.user_version);
+      if (version !== 0 && version !== 1) fail("unsupported_store_schema");
+      this.validateSchema(version === 0);
+      const journal = String(this.get("PRAGMA journal_mode")!.journal_mode).toLowerCase();
+      if (journal !== "wal") this.db.exec("PRAGMA journal_mode=WAL");
+      if (version === 0) {
+        this.tx(() => {
+          // Another initializer may have completed while this connection was
+          // waiting for the write lock. Never replace its signing secret.
+          const currentVersion = Number(this.get("PRAGMA user_version")!.user_version);
+          if (currentVersion === 1) { this.validateSchema(); return; }
+          if (currentVersion !== 0) fail("unsupported_store_schema");
+          this.validateSchema(true);
+          this.db.exec(SCHEMA_V1);
+          this.run("INSERT OR IGNORE INTO meta VALUES('cursor_key',?)", randomBytes(32).toString("hex"));
+        });
+      }
+      this.validateSchema();
+      const key = this.get("SELECT value FROM meta WHERE key='cursor_key'")?.value;
+      if (typeof key !== "string" || !/^[0-9a-f]{64}$/i.test(key)) fail("store_corrupt");
+      this.cursorKey = Buffer.from(key, "hex");
+    } catch (error) { this.db.close(); throw error; }
   }
+  /** Existing v1 stores are inspected without DDL or INSERT OR IGNORE writes.
+   * A missing table/column is incompatible data, not an empty store to repair. */
+  private validateSchema(partial = false) {
+    const tables = new Set(this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").map(row => row.name));
+    if (partial && [...tables].some(name => !Object.hasOwn(REQUIRED_COLUMNS, name))) fail("unsupported_store_schema");
+    for (const [name, expected] of Object.entries(REQUIRED_COLUMNS)) {
+      if (!tables.has(name)) { if (partial) continue; fail("unsupported_store_schema"); }
+      const columns = new Set(this.all(`PRAGMA table_info("${name}")`).map(row => row.name));
+      if (expected.some(column => !columns.has(column))) fail("unsupported_store_schema");
+    }
+  }
+
   close() { this.db.close(); }
   backup(destinationPath: string) {
     const path = resolve(destinationPath);
@@ -173,14 +232,14 @@ export class HistoryStore {
     }));
   }
   setGrant(clientId: string, conversationId: string, allowed: boolean) {
-    this.conversation(conversationId);
-    if (!this.get("SELECT 1 FROM clients WHERE id=? AND active=1", clientId)) fail("client_not_found");
-    this.tx(() => {
+    return this.tx(() => {
+      this.conversation(conversationId);
+      if (!this.get("SELECT 1 FROM clients WHERE id=? AND active=1", clientId)) fail("client_not_found");
       if (allowed) this.run("INSERT OR IGNORE INTO grants VALUES(?,?)", clientId, conversationId);
       else this.run("DELETE FROM grants WHERE client_id=? AND conversation_id=?", clientId, conversationId);
       this.run("UPDATE clients SET acl_version=acl_version+1 WHERE id=?", clientId);
+      return { clientId, conversationId, allowed };
     });
-    return { clientId, conversationId, allowed };
   }
   revokeClient(id: string) {
     this.run("UPDATE clients SET active=0,acl_version=acl_version+1 WHERE id=?", id);
@@ -240,17 +299,23 @@ export class HistoryStore {
   }
   search(principal: Principal, options: SearchOptions = {}) {
     const { where, args } = this.queryRows(principal, options), limit = pageLimit(options.limit);
-    const scope = { kind: "messages", conversationId: options.conversationId ?? null, text: options.text ?? null,
+    const scope = { kind: "messages", ordering: "nullable-sequence-v2", conversationId: options.conversationId ?? null, text: options.text ?? null,
       from: options.from ?? null, to: options.to ?? null, limit };
     const cursor = this.cursor(principal, scope, options.cursor);
-    if (cursor.after) {
-      where.push("(COALESCE(m.sort_time,-9007199254740991)>? OR (COALESCE(m.sort_time,-9007199254740991)=? AND m.rowid>?))");
-      args.push(cursor.after.time, cursor.after.time, cursor.after.sequence);
-    }
-    const rows = this.all(`${PROJECT} WHERE ${where.join(" AND ")} ORDER BY COALESCE(m.sort_time,-9007199254740991),m.rowid LIMIT ?`, ...args, limit + 1);
+    const select = (extra: string, values: SQLInputValue[], count: number) => this.all(`${PROJECT} WHERE ${[...where, ...(extra ? [extra] : [])].join(" AND ")}
+      ORDER BY m.sort_time,m.sequence LIMIT ?`, ...args, ...values, count);
+    let rows: Row[];
+    if (!cursor.after) rows = select("", [], limit + 1);
+    else if (cursor.after.time === null) {
+      // SQLite sorts null timestamps first. Read their remaining insertion
+      // order, then continue into dated records, without a sorting expression
+      // that defeats the conversation/time index.
+      rows = select("m.sort_time IS NULL AND m.sequence>?", [cursor.after.sequence], limit + 1);
+      if (rows.length < limit + 1) rows.push(...select("m.sort_time IS NOT NULL", [], limit + 1 - rows.length));
+    } else rows = select("(m.sort_time,m.sequence)>(?,?)", [cursor.after.time, cursor.after.sequence], limit + 1);
     const more = rows.length > limit, items = rows.slice(0, limit).map(r => this.message(r));
-    const last = items.at(-1);
-    return { items, nextCursor: more ? this.encodeCursor({ ...cursor, after: { time: last!.timestamp ?? -9007199254740991, sequence: rows[Math.min(rows.length, limit) - 1].sequence } }) : null,
+    const last = rows[Math.min(rows.length, limit) - 1];
+    return { items, nextCursor: more ? this.encodeCursor({ ...cursor, after: { time: last.sort_time, sequence: last.sequence } }) : null,
       knownMissing: ["Complete conversation coverage and LINE cloud synchronization are unknown.", "Ambiguous overlapping-source duplicates are preserved separately.",
         ...(options.from !== undefined || options.to !== undefined ? ["Date filters exclude records whose timestamp is unknown."] : [])] };
   }
@@ -259,11 +324,13 @@ export class HistoryStore {
     const sourceRows = this.all(`SELECT kind,reference,batch_id AS batchId,source_id AS sourceId,version,acquired_at AS acquiredAt,last_seen AS lastSeen,
       ordinal,COALESCE(last_seen_ordinal,ordinal) AS lastSeenOrdinal,visibility,current FROM observations WHERE message_id=?
       ORDER BY current DESC,acquired_at DESC,rowid DESC LIMIT 21`, row.id);
-    const sources = sourceRows.slice(0, 20).map(s => ({ ...s, current: Boolean(s.current) }));
+    const sources = sourceRows.slice(0, 20).map(s => ({ ...s, current: Boolean(s.current),
+      reference: String(s.reference).slice(0, 512), version: String(s.version).slice(0, 200),
+      metadataTruncated: String(s.reference).length > 512 || String(s.version).length > 200,
+      originalLengths: { reference: String(s.reference).length, version: String(s.version).length } }));
     const candidates = this.all("SELECT candidate_id AS messageId,reason FROM candidate_links WHERE message_id=? ORDER BY rowid LIMIT 21", row.id);
-    return { id: row.id, conversationId: row.conversation_id, nativeId: row.native_id, sender: p.sender, senderId: p.senderId ?? null,
-      timestamp: p.timestamp, timeText: p.timeText, timePrecision: p.timePrecision, timeZone: p.timeZone,
-      contentType: p.contentType, ...clipped(p.text), issues: p.issues.slice(0, 100), issuesTruncated: p.issues.length > 100, visibility: row.visibility,
+    return { id: row.id, conversationId: row.conversation_id, timestamp: p.timestamp, timePrecision: p.timePrecision,
+      ...publicMessageFields(p, row.native_id), visibility: row.visibility,
       citation: `line-history://message/${row.id}`, sources, sourcesTruncated: sourceRows.length > 20,
       duplicateCandidates: candidates.slice(0, 20), duplicateCandidatesTruncated: candidates.length > 20 };
   }
@@ -272,11 +339,21 @@ export class HistoryStore {
     if (![before, after].every(v => Number.isInteger(v) && v >= 0 && v <= 20)) fail("invalid_context_limit");
     const row = this.get(`${PROJECT} WHERE m.id=? AND EXISTS(SELECT 1 FROM grants g WHERE g.client_id=? AND g.conversation_id=m.conversation_id)`, id, principal.id);
     if (!row) fail("not_found_or_forbidden");
-    const time = parse<ParsedMessage>(row.payload).timestamp ?? -9007199254740991;
-    const previous = this.all(`${PROJECT} WHERE m.conversation_id=? AND (COALESCE(m.sort_time,-9007199254740991)<? OR
-      (COALESCE(m.sort_time,-9007199254740991)=? AND m.rowid<?)) ORDER BY COALESCE(m.sort_time,-9007199254740991) DESC,m.rowid DESC LIMIT ?`, row.conversation_id, time, time, row.sequence, before).reverse();
-    const next = this.all(`${PROJECT} WHERE m.conversation_id=? AND (COALESCE(m.sort_time,-9007199254740991)>? OR
-      (COALESCE(m.sort_time,-9007199254740991)=? AND m.rowid>?)) ORDER BY COALESCE(m.sort_time,-9007199254740991),m.rowid LIMIT ?`, row.conversation_id, time, time, row.sequence, after);
+    const time = row.sort_time;
+    const select = (extra: string, values: SQLInputValue[], count: number, descending = false) => this.all(`${PROJECT}
+      WHERE m.conversation_id=? AND ${extra} ORDER BY m.sort_time ${descending ? "DESC" : "ASC"},m.sequence ${descending ? "DESC" : "ASC"} LIMIT ?`,
+      row.conversation_id, ...values, count);
+    let previous: Row[], next: Row[];
+    if (time === null) {
+      previous = select("m.sort_time IS NULL AND m.sequence<?", [row.sequence], before, true);
+      next = select("m.sort_time IS NULL AND m.sequence>?", [row.sequence], after);
+      if (next.length < after) next.push(...select("m.sort_time IS NOT NULL", [], after - next.length));
+    } else {
+      previous = select("(m.sort_time,m.sequence)<(?,?)", [time, row.sequence], before, true);
+      if (previous.length < before) previous.push(...select("m.sort_time IS NULL", [], before - previous.length, true));
+      next = select("(m.sort_time,m.sequence)>(?,?)", [time, row.sequence], after);
+    }
+    previous.reverse();
     return { message: this.message(row), before: previous.map(r => this.message(r)), after: next.map(r => this.message(r)),
       knownMissing: ["Context contains only locally collected and imported records; completeness is unknown."] };
   }
@@ -330,7 +407,7 @@ export class HistoryStore {
   private candidates(conversationId: string, messages: ParsedMessage[]) {
     // These are suggestions, never deletion/merge decisions. Include adjacent
     // records so identical text/time by itself cannot silently collapse data.
-    const existing = this.all(`${PROJECT} WHERE m.conversation_id=? ORDER BY COALESCE(m.sort_time,-9007199254740991),m.rowid`, conversationId);
+    const existing = this.all(`${PROJECT} WHERE m.conversation_id=? ORDER BY m.sort_time,m.sequence`, conversationId);
     const out: Row[] = [], index = new Map<string, number[]>();
     const key = (p: ParsedMessage) => json([p.sender, p.timestamp === null ? null : Math.floor(p.timestamp / 60000), p.text]);
     for (let j = 0; j < existing.length; j++) {
@@ -382,7 +459,7 @@ export class HistoryStore {
     const b = this.get("SELECT * FROM batches WHERE id=?", id) ?? fail("batch_not_found");
     const messages = parse<ParsedMessage[]>(b.parsed), issues = parse<any[]>(b.issues);
     return { ...this.batchSummary(b),
-      sample: messages.slice(0, 5).map(({ raw: _raw, ...p }) => ({ ...p, ...clipped(p.text) })),
+      sample: messages.slice(0, 5).map(p => ({ ordinal: p.ordinal, timestamp: p.timestamp, timePrecision: p.timePrecision, ...publicMessageFields(p) })),
       issues: issues.slice(0, 200), issuesTruncated: issues.length > 200, duplicateCandidates: parse(b.candidates) };
   }
   adminBatch(id: string) { return this.batch(id); }
@@ -459,15 +536,15 @@ export class HistoryStore {
   }
   configureSource(accountId: string, nativeAccountId: string) {
     idRequired(nativeAccountId);
-    const a = this.get("SELECT * FROM accounts WHERE id=?", accountId) ?? fail("account_not_found");
-    if (a.native_id && a.native_id !== nativeAccountId) fail("ACCOUNT_CHANGED");
-    const existing = this.get("SELECT * FROM sources WHERE account_id=?", accountId);
-    if (existing && existing.native_account_id !== nativeAccountId) fail("ACCOUNT_CHANGED");
-    this.tx(() => {
+    return this.tx(() => {
+      const a = this.get("SELECT * FROM accounts WHERE id=?", accountId) ?? fail("account_not_found");
+      if (a.native_id && a.native_id !== nativeAccountId) fail("ACCOUNT_CHANGED");
+      const existing = this.get("SELECT * FROM sources WHERE account_id=?", accountId);
+      if (existing && existing.native_account_id !== nativeAccountId) fail("ACCOUNT_CHANGED");
       this.run("UPDATE accounts SET native_id=? WHERE id=?", nativeAccountId, accountId);
       if (!existing) this.run("INSERT INTO sources(id,account_id,native_account_id) VALUES(?,?,?)", randomUUID(), accountId, nativeAccountId);
+      return this.sources().find(s => s.accountId === accountId)!;
     });
-    return this.sources().find(s => s.accountId === accountId)!;
   }
   claimSource(sourceId: string, owner: string, ttlMs = 300000) {
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 3600000 || !owner) fail("invalid_lease");
@@ -534,7 +611,9 @@ export class HistoryStore {
       for (const chat of snapshot.conversations) {
         const c = this.get("SELECT id FROM conversations WHERE account_id=? AND native_chat_id=? AND collected=1", currentSource.account_id, chat.nativeChatId)
           ?? fail("conversation_not_collected");
-        affected.push(c.id);
+        const previouslyVisible = new Set(this.all(`SELECT reference FROM observations WHERE source_id=? AND current=1 AND visibility='visible'
+          AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)`, sourceId, c.id).map(o => o.reference));
+        let substantiveChange = false, stillVisible = 0;
         this.run(`UPDATE observations SET visibility='not_visible' WHERE source_id=? AND current=1 AND message_id IN
           (SELECT id FROM messages WHERE conversation_id=?)`, sourceId, c.id);
         for (const p of chat.messages) {
@@ -542,13 +621,17 @@ export class HistoryStore {
           if (!m) { m = { id: randomUUID() }; this.run("INSERT INTO messages(id,conversation_id,native_id,sort_time) VALUES(?,?,?,?)", m.id, c.id, p.nativeId!, p.timestamp); }
           const reference = `desktop:${chat.nativeChatId}:${p.nativeId}`;
           const hash = digest(json({ ...p, ordinal: undefined })), old = this.get("SELECT id,payload_hash FROM observations WHERE source_id=? AND reference=? AND current=1", sourceId, reference);
+          if (previouslyVisible.has(reference)) stillVisible++;
+          else substantiveChange = true;
           if (old?.payload_hash === hash) this.run("UPDATE observations SET last_seen=?,last_seen_ordinal=?,visibility='visible' WHERE id=?", snapshot.acquiredAt, p.ordinal, old.id);
           else {
+            substantiveChange = true;
             this.run("UPDATE observations SET current=0 WHERE source_id=? AND reference=?", sourceId, reference);
             this.insertObservation(m.id, p, { kind: "desktop", reference, sourceId, version: snapshot.version, acquiredAt: snapshot.acquiredAt });
             this.run("UPDATE messages SET sort_time=? WHERE id=?", p.timestamp, m.id);
           }
         }
+        if (substantiveChange || stillVisible !== previouslyVisible.size) affected.push(c.id);
       }
       this.run("UPDATE sources SET state='active',last_success=?,last_attempt=?,error_code=NULL,checkpoint=?,last_version=? WHERE id=?", snapshot.acquiredAt, now(), snapshot.checkpoint, snapshot.version, sourceId);
       this.changed(affected);
