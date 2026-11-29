@@ -133,9 +133,13 @@ try {
 
   check("runs through LaunchServices (open -W) and writes its result", () => {
     const d = outDir();
-    spawnSync("/usr/bin/open", ["-W", "-n", "-g", "-j", "--env", `LINE_READER_TEST_HOME=${HOME}`, "-a", APP, "--args", "snapshot", "--out", d], { timeout: 60000 });
-    // `open -W` returns early when the helper exits first; wait for result.json.
-    for (let i = 0; i < 200 && !existsSync(join(d, "result.json")); i++) execFileSync("sleep", ["0.05"]);
+    const launched = spawnSync("/usr/bin/open", ["-W", "-n", "-g", "-j", "--env", `LINE_READER_TEST_HOME=${HOME}`, "-a", APP, "--args", "snapshot", "--out", d], { timeout: 15000, killSignal: "SIGKILL", encoding: "utf8" });
+    assert.equal(launched.status, 0,
+      `Synthetic test helper failed to launch through LaunchServices (status ${launched.status}, signal ${launched.signal}, error ${launched.error?.code ?? "none"}). ` +
+      `Run this test in a LaunchServices-enabled session; a managed sandbox can deny open with kLSNoExecutableErr. Test-only stderr: ${launched.stderr ?? ""}`);
+    // `open -W` can return early; allow two seconds for its atomic result.
+    for (let i = 0; i < 40 && !existsSync(join(d, "result.json")); i++) execFileSync("sleep", ["0.05"]);
+    assert.ok(existsSync(join(d, "result.json")), "Synthetic test helper launched but produced no result within two seconds");
     assert.equal(result(d).ok, true);
     assert.equal(readFileSync(join(d, "m.edb"), "utf8"), "main-db");
   });

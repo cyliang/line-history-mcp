@@ -340,29 +340,43 @@ static int same_bytes(const char *src, const char *dst) {
 
 // Product readers must not silently choose one of several account databases.
 // Legacy snapshot keeps its original discovery semantics for upstream callers.
-static int find_verified_db(const char *db_dir, char *name, size_t cap) {
+static const char *find_verified_db(const char *db_dir, char *name, size_t cap) {
   DIR *d = opendir(db_dir);
-  if (!d) return -1;
-  int count = 0;
+  if (!d) {
+    if (errno == ENOENT) return "SOURCE_DIRECTORY_MISSING";
+    if (errno == EACCES || errno == EPERM) return "SOURCE_ACCESS_DENIED";
+    return "SOURCE_UNAVAILABLE";
+  }
+  int count = 0, scan_error = 0;
   struct dirent *entry;
-  while ((entry = readdir(d))) {
+  for (;;) {
+    // lstat can change errno too; only a failing readdir diagnoses this scan.
+    errno = 0;
+    entry = readdir(d);
+    if (!entry) { scan_error = errno; break; }
     if (!is_edb(entry->d_name) || strchr(entry->d_name, '_')) continue;
     char path[PATH_MAX];
     struct stat st;
     snprintf(path, sizeof path, "%s/%s", db_dir, entry->d_name);
-    if (lstat(path, &st) || !S_ISREG(st.st_mode)) continue;
+    if (lstat(path, &st)) {
+      if (errno == EACCES || errno == EPERM) { scan_error = errno; break; }
+      continue;
+    }
+    if (!S_ISREG(st.st_mode)) continue;
     count++;
     strlcpy(name, entry->d_name, cap);
   }
   closedir(d);
-  return count == 1 ? 0 : count == 0 ? -1 : -2;
+  if (scan_error == EACCES || scan_error == EPERM) return "SOURCE_ACCESS_DENIED";
+  if (scan_error) return "SOURCE_UNAVAILABLE";
+  return count == 1 ? NULL : count == 0 ? "SOURCE_DATABASE_MISSING" : "SOURCE_AMBIGUOUS";
 }
 
 static void cmd_verified_snapshot(const char *fifo) {
   char db_dir[PATH_MAX], name[NAME_MAX + 1], current[NAME_MAX + 1];
   snprintf(db_dir, sizeof db_dir, "%s%s", home, DB_REL);
-  int discovered = find_verified_db(db_dir, name, sizeof name);
-  if (discovered) fail(discovered == -2 ? "SOURCE_AMBIGUOUS" : "SOURCE_UNAVAILABLE");
+  const char *discovery_error = find_verified_db(db_dir, name, sizeof name);
+  if (discovery_error) fail("%s", discovery_error);
   static const char *ext[] = {"", "-wal"};
   char source[2][PATH_MAX], dest[2][32];
   for (int i = 0; i < 2; i++) {

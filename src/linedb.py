@@ -42,14 +42,25 @@ def run_helper(args, out, timeout=180):
     cmd = ["/usr/bin/open", "-W", "-n", "-g", "-j"]
     # Test builds of the helper read these; the installed helper ignores its environment.
     cmd += [x for k, v in os.environ.items() if k.startswith("LINE_READER_TEST_") for x in ("--env", f"{k}={v}")]
-    subprocess.run(cmd + ["-a", HELPER_APP, "--args", *args, "--out", out],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    # One deadline covers both LaunchServices and result polling. A failed
+    # `open` cannot produce a helper result; do not hide an immediate launch
+    # failure behind another full timeout. Never include stderr or exception
+    # strings here: they can contain host paths or other private diagnostics.
+    deadline = time.monotonic() + timeout
+    try:
+        launched = subprocess.run(cmd + ["-a", HELPER_APP, "--args", *args, "--out", out],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(json.dumps({"error": "LINE Reader launch timed out", "code": "HELPER_TIMEOUT"})) from None
+    except OSError:
+        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED"})) from None
+    if launched.returncode != 0:
+        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED"}))
     # `open -W` returns early when the helper exits first, so wait for its result.
     result = os.path.join(out, "result.json")
-    deadline = time.monotonic() + timeout
     while not os.path.exists(result):
         if time.monotonic() > deadline:
-            raise SystemExit(json.dumps({"error": "LINE Reader did not finish",
+            raise SystemExit(json.dumps({"error": "LINE Reader did not finish", "code": "HELPER_TIMEOUT",
                 "hint": "check the Mac that runs LINE for an unanswered LINE Reader permission prompt"}))
         time.sleep(0.05)
     with open(result, encoding="utf-8") as f:

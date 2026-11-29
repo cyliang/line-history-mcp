@@ -2,7 +2,7 @@
 // synthetic SQLite files; no LINE History modules, LINE data, keychain or UI.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,30 @@ try {
   execFileSync('bash', [join(root, 'scripts/build-helper.sh'), app], {
     env: { ...process.env, LINE_READER_TEST: '1' }, stdio: 'ignore',
   });
+  const missingDirectory = output();
+  assert.notEqual(run(missingDirectory).status, 0);
+  assert.equal(result(missingDirectory).error, 'SOURCE_DIRECTORY_MISSING');
+  console.log('✓ missing source directory has a fixed path-free diagnostic');
+
   mkdirSync(dbdir, { recursive: true });
+  writeFileSync(join(dbdir, 'qwb_backup_ignored.edb'), 'synthetic backup candidate');
+  writeFileSync(join(dbdir, 'unrelated.sqlite'), 'synthetic unrelated file');
+  const missingDatabase = output();
+  assert.notEqual(run(missingDatabase).status, 0);
+  assert.equal(result(missingDatabase).error, 'SOURCE_DATABASE_MISSING');
+  console.log('✓ directory without an eligible main database is distinguished from a missing directory');
+
+  if (process.getuid() !== 0) {
+    const denied = output();
+    chmodSync(dbdir, 0o000);
+    try {
+      assert.notEqual(run(denied).status, 0);
+      assert.equal(result(denied).error, 'SOURCE_ACCESS_DENIED');
+    } finally { chmodSync(dbdir, 0o700); }
+    console.log('✓ access-denied source directory has a distinct fixed diagnostic');
+  } else {
+    console.log('skip source access-denied check: root bypasses Unix directory permissions');
+  }
   // Exit without SQLite close, leaving committed pages in an actual WAL.
   // The source fixture is static while the native helper verifies it.
   execFileSync('python3', ['-c', `
@@ -91,7 +114,7 @@ with open(sys.argv[1],'r+b',buffering=0) as out:
   assert.equal(existsSync(join(busy, 'm.edb')), false);
   assert.equal(existsSync(join(busy, 'm.edb-wal')), false);
   console.log('✓ changing WAL is rejected after bounded retries and partial copies are removed');
-  console.log('verified snapshot: 3 checks passed (synthetic files; direct native test helper).');
+  console.log(`verified snapshot: ${process.getuid() !== 0 ? 6 : 5} checks passed (synthetic files; direct native test helper).`);
 } finally {
   if (writer && writer.exitCode === null) {
     const exited = new Promise(resolve => writer.once('exit', resolve));
