@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic reader/schema/WAL tests. Never opens LINE folders or keychain."""
 import importlib.util
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -81,7 +82,7 @@ class ExtractionTests(unittest.TestCase):
                 reader.read_verified(types.SimpleNamespace(run_helper=prose), ["cSynthetic"])
 
     def test_selected_ids_and_provenance(self):
-        with database() as con:
+        with closing(database()) as con:
             discovery = reader.extract(con, upstream)
             self.assertEqual(len(discovery["conversations"]), 2)
             self.assertEqual(discovery["accountId"], "uSyntheticAccount")
@@ -103,22 +104,22 @@ class ExtractionTests(unittest.TestCase):
             self.assertNotEqual(reader.extract(con, upstream, ["cOne"])["checkpoint"], result["checkpoint"])
 
     def test_missing_schema_profile_and_chat_stop(self):
-        with database() as con:
+        with closing(database()) as con:
             con.execute("DELETE FROM _profile")
             with self.assertRaisesRegex(reader.ReaderError, "ACCOUNT_UNAVAILABLE"):
                 reader.extract(con, upstream, ["cOne"])
-        with database() as con:
+        with closing(database()) as con:
             con.execute("ALTER TABLE _message RENAME COLUMN _createdTime TO changed")
             with self.assertRaisesRegex(reader.ReaderError, "SCHEMA_UNSUPPORTED"):
                 reader.extract(con, upstream, ["cOne"])
-        with database() as con:
+        with closing(database()) as con:
             with self.assertRaisesRegex(reader.ReaderError, "CHAT_UNAVAILABLE"):
                 reader.extract(con, upstream, ["cMissing"])
             with self.assertRaisesRegex(reader.ReaderError, "INVALID_SELECTION"):
                 reader.extract(con, upstream, ["cOne", "cOne"])
 
     def test_invalid_time_retained_without_fabrication(self):
-        with database() as con:
+        with closing(database()) as con:
             con.execute("UPDATE _message SET _createdTime=NULL WHERE _id='m1'")
             message = reader.extract(con, upstream, ["cOne"])["conversations"][0]["messages"][0]
             self.assertIsNone(message["timestamp"])
@@ -154,6 +155,7 @@ class MetadataInspectionTests(unittest.TestCase):
         self.assertEqual(result["extensionCounts"]["wal"], 1)
         self.assertEqual(result["extensionCounts"]["db"], 1)
         self.assertEqual(result["strictMainCandidateCount"], 1)
+        self.assertEqual(result["legacyQwbCandidateCount"], 2)
         self.assertFalse(result["fileContentsRead"])
         self.assertFalse(result["keyRequested"])
         self.assertNotIn("PRIVATE_", json.dumps(result))
@@ -169,6 +171,33 @@ class MetadataInspectionTests(unittest.TestCase):
             with patch.object(upstream, "run_helper", return_value=result):
                 with self.assertRaisesRegex(reader.ReaderError, "INVALID_SOURCE_INSPECTION"):
                     reader.inspect_source(upstream)
+
+    def test_main_candidate_format_does_not_require_an_account_filename_prefix(self):
+        result = {"scope": "line-desktop-db-directory", "mainDbSelection": reader.MAIN_DB_SELECTION, "truncated": False, "entries": [
+            {"name": "newprimarySYNTHETIC.EDB", "type": "file"},
+            {"name": "newprimary_backup_SYNTHETIC.edb", "type": "file"},
+            {"name": ".hiddenSYNTHETIC.edb", "type": "file"},
+            {"name": "otherSYNTHETIC.edb", "type": "symlink"},
+        ]}
+        with patch.object(upstream, "run_helper", return_value=result):
+            summary = reader.inspect_source(upstream)
+        self.assertEqual(summary["strictMainCandidateCount"], 1)
+        self.assertEqual(summary["legacyQwbCandidateCount"], 0)
+        self.assertEqual(summary["extensionMainCandidateCount"], 1)
+        self.assertEqual(summary["sourceSelectionPolicy"], reader.MAIN_DB_SELECTION)
+        self.assertNotIn("SYNTHETIC", json.dumps(summary))
+        del result["mainDbSelection"]
+        with patch.object(upstream, "run_helper", return_value=result):
+            old_summary = reader.inspect_source(upstream)
+        self.assertEqual(old_summary["strictMainCandidateCount"], 0)
+        self.assertEqual(old_summary["extensionMainCandidateCount"], 1)
+        self.assertEqual(old_summary["sourceSelectionPolicy"], "qwb-prefix-v1")
+
+    def test_history_rejects_snapshot_from_an_older_selection_policy(self):
+        with patch.object(upstream, "run_helper", return_value={"snapshotConsistency": "quiet-window-v1"}), \
+                patch.dict(os.environ, {"LINE_DB_KEY": "SYNTHETIC_UNUSED_KEY"}):
+            with self.assertRaisesRegex(reader.ReaderError, "HELPER_UPGRADE_REQUIRED"):
+                reader.read_verified(upstream, [])
 
     def test_old_helper_reports_upgrade_and_cleans_private_metadata_folder(self):
         folders = []
@@ -226,7 +255,7 @@ class NativeSnapshotTests(unittest.TestCase):
             metadata = json.loads((output / "result.json").read_text())
             self.assertEqual(metadata["snapshotConsistency"], "quiet-window-v1")
             self.assertFalse((output / "m.edb-shm").exists())
-            with sqlite3.connect(f"file:{output / 'm.edb'}?mode=ro", uri=True) as snapshot:
+            with closing(sqlite3.connect(f"file:{output / 'm.edb'}?mode=ro", uri=True)) as snapshot:
                 self.assertEqual(snapshot.execute("PRAGMA integrity_check").fetchone(), ("ok",))
                 self.assertEqual(snapshot.execute("SELECT body FROM example").fetchone(), ("synthetic WAL message",))
         finally:
@@ -235,7 +264,7 @@ class NativeSnapshotTests(unittest.TestCase):
     @unittest.skipUnless(APSW_AVAILABLE, "run .venv/bin/python with apsw-sqlite3mc for encrypted integration")
     def test_encrypted_selected_reader_wal_and_failures(self):
         key = "00112233445566778899aabbccddeeff"
-        source = self.dbdir / "qwbsynthetic.edb"
+        source = self.dbdir / "modernsynthetic.edb"
         con = apsw.Connection(str(source))
         con.pragma("cipher", "aes128cbc")
         con.pragma("kdf_iter", 1)

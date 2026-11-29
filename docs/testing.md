@@ -49,6 +49,10 @@ consistency, query/integrity, ambiguity and concurrent-WAL fail-closed behavior
 without invoking LaunchServices or Keychain. It also verifies bounded directory
 metadata inspection: no recursion/file-content access (including mode000 files),
 symlink avoidance, rejection of key/path arguments and fixed access diagnostics.
+Selection tests include non-`qwb` and uppercase-extension candidates,
+underscore siblings, hidden files and competing candidates across prefixes.
+Reader tests reject older snapshot-selection policies and keep metadata
+counter semantics tied to the installed helper's declared policy.
 
 `test:reader` uses `.venv/bin/python` and the pinned APSW cipher dependency.
 It tests selected-only extraction from a real synthetic AES128CBC encrypted

@@ -120,6 +120,13 @@ continuous collection. Names never establish identity or merge conversations.
 Separate same-name conversations retain different stable IDs and grants.
 
 All selected chats are read once per collector pass from one verified snapshot.
+The `unique-nonhidden-edb-v2` selection policy accepts exactly one regular,
+nonhidden `.edb` file with a nonempty stem and no underscores; the extension
+match is ASCII case-insensitive and no fixed account filename prefix is
+required. Multiple candidates fail closed. Filename eligibility only locates
+a candidate; it is not proof that the file is the right database. The existing
+key, integrity, supported schema and single-profile checks remain mandatory.
+Snapshots carry the policy marker; an older helper needs an explicit upgrade.
 The helper checks DB/WAL file identities, sizes, nanosecond change times and
 bytes over a quiet copy window, retries three times on change, and rejects
 ambiguous main DBs. It regenerates snapshot SHM. The reader opens only that
@@ -156,7 +163,11 @@ directory. It accepts no source path, requests no key, opens no DB/file
 contents, follows no entry symlink and does not recurse. The native inspection
 is bounded to 256 returned entries; truncation is explicit. Private basenames
 exist only in the helper's private transient result, then the Python adapter
-reduces them to counts before returning. This command does not initialize the
+reduces them to counts before returning. `sourceSelectionPolicy` and
+`strictMainCandidateCount` describe the installed helper's policy;
+`extensionMainCandidateCount` shows the newer filename-shape candidates, and
+`legacyQwbCandidateCount` shows the original upstream prefix matches. These
+counters do not trigger selection or decryption. This command does not initialize the
 application store or expose a new MCP tool, and cannot establish schema/key
 compatibility or locate data outside the configured directory. An older
 installed helper reports `HELPER_UPGRADE_REQUIRED`; update it deliberately and

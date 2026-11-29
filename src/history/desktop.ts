@@ -22,6 +22,9 @@ export interface SourceInspection {
   otherEntryCount: number;
   extensionCounts: Record<string, number>;
   strictMainCandidateCount: number;
+  legacyQwbCandidateCount: number;
+  extensionMainCandidateCount: number;
+  sourceSelectionPolicy: "unique-nonhidden-edb-v2" | "qwb-prefix-v1";
   listingTruncated: boolean;
   fileContentsRead: false;
   keyRequested: false;

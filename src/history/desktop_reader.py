@@ -19,7 +19,8 @@ from pathlib import Path
 import sys
 import tempfile
 
-READER_VERSION = "line-history-desktop-v1"
+READER_VERSION = "line-history-desktop-v2"
+MAIN_DB_SELECTION = "unique-nonhidden-edb-v2"
 
 
 class ReaderError(Exception):
@@ -189,8 +190,13 @@ def inspect_source(upstream):
         if result.get("scope") != "line-desktop-db-directory" or not isinstance(entries, list) or len(entries) > 256 or not isinstance(result.get("truncated"), bool):
             raise ReaderError("INVALID_SOURCE_INSPECTION")
         types = {"file": 0, "directory": 0, "symlink": 0, "other": 0}
+        policy = result.get("mainDbSelection", "qwb-prefix-v1")
+        if policy not in (MAIN_DB_SELECTION, "qwb-prefix-v1"):
+            raise ReaderError("INVALID_SOURCE_INSPECTION")
         extensions = {"edb": 0, "db": 0, "sqlite": 0, "sqlite3": 0, "wal": 0, "shm": 0, "other": 0}
         eligible = 0
+        legacy_qwb = 0
+        legacy_strict = 0
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ReaderError("INVALID_SOURCE_INSPECTION")
@@ -202,16 +208,22 @@ def inspect_source(upstream):
                 continue
             suffix = "wal" if name.endswith("-wal") else "shm" if name.endswith("-shm") else Path(name).suffix.lower().lstrip(".")
             extensions[suffix if suffix in extensions else "other"] += 1
-            if name.startswith("qwb") and name.endswith(".edb") and len(name) > 7 and "_" not in name:
+            if name.startswith("qwb") and name.endswith(".edb") and len(name) > 7:
+                legacy_qwb += 1
+                if "_" not in name:
+                    legacy_strict += 1
+            if name.lower().endswith(".edb") and len(name) > 4 and not name.startswith(".") and "_" not in name:
                 eligible += 1
         return {"scope": "line-desktop-db-directory",
                 "inspectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
                 "entriesReturned": len(entries), "fileCount": types["file"],
                 "directoryCount": types["directory"], "symlinkCount": types["symlink"], "otherEntryCount": types["other"],
-                "extensionCounts": extensions, "strictMainCandidateCount": eligible,
+                "extensionCounts": extensions, "strictMainCandidateCount": eligible if policy == MAIN_DB_SELECTION else legacy_strict,
+                "legacyQwbCandidateCount": legacy_qwb, "extensionMainCandidateCount": eligible, "sourceSelectionPolicy": policy,
                 "listingTruncated": result["truncated"], "fileContentsRead": False, "keyRequested": False,
                 "knownMissing": ["Only the configured DB directory was inspected; other locations are unknown.",
                                  "Metadata does not establish database schema, key validity, login or history completeness.",
+                                 "A filename candidate still requires a verified snapshot, decryption and supported account/schema checks.",
                                  "Counts describe returned directory entries and may be incomplete if truncated."]}
 
 
@@ -230,6 +242,8 @@ def read_verified(upstream, chat_ids):
             result = run_reader_helper(upstream, "verified-snapshot", folder, ["--key-fifo", fifo] if fifo else [])
             if result.get("snapshotConsistency") != "quiet-window-v1":
                 raise ReaderError("SNAPSHOT_UNVERIFIED")
+            if result.get("mainDbSelection") != MAIN_DB_SELECTION:
+                raise ReaderError("HELPER_UPGRADE_REQUIRED")
             if fd is not None:
                 try:
                     key = os.read(fd, 64).decode("ascii").strip() or None

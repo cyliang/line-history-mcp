@@ -52,7 +52,7 @@ INSERT INTO _message VALUES('mSelected','cSelected','uSyntheticSender',170000000
 INSERT INTO _message VALUES('mUnselected','cUnselected','uSyntheticSender',1700000000000,'unselected fixture text',0);
 """)
 os._exit(0)
-`, join(database, 'qwbsynthetic.edb'), key], { stdio: 'ignore', timeout: 15_000 });
+`, join(database, 'modernsynthetic.edb'), key], { stdio: 'ignore', timeout: 15_000 });
 
     for (const name of Object.keys(process.env)) if (name.startsWith('LINE_READER_TEST_')) delete process.env[name];
     delete process.env.LINE_DB_KEY;
@@ -66,9 +66,11 @@ os._exit(0)
     assert.equal(metadata.scope, 'line-desktop-db-directory');
     assert.equal(metadata.extensionCounts.edb, 1);
     assert.equal(metadata.strictMainCandidateCount, 1);
+    assert.equal(metadata.legacyQwbCandidateCount, 0);
+    assert.equal(metadata.sourceSelectionPolicy, 'unique-nonhidden-edb-v2');
     assert.equal(metadata.fileContentsRead, false);
     assert.equal(metadata.keyRequested, false);
-    assert.equal(JSON.stringify(metadata).includes('qwbsynthetic'), false);
+    assert.equal(JSON.stringify(metadata).includes('modernsynthetic'), false);
     process.env.LINE_READER_TEST_KEY = key;
     const discovery = await reader.discover();
     assert.equal(discovery.accountId, 'uSyntheticAccount');
