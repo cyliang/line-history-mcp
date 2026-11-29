@@ -16,7 +16,7 @@ Reusable: `helper/line-reader.c`, the named macOS permission boundary, keychain
 and FIFO transport, and the schema/decoding functions in `src/linedb.py`.
 New: a verified snapshot command, selected-conversation reader, persistent
 multi-source SQLite store, text parser, collector, ACL query service, MCP
-adapter and authenticated administration page. Original UI/OCR/send modules
+adapter and local administration page. Original UI/OCR/send modules
 stay in the source tree solely to preserve upstream mergeability. An
 allowlisted build excludes their executable code and entry points.
 
@@ -27,7 +27,7 @@ LINE files -> native helper -> private verified snapshot -> selected-chat reader
                                                         -> collector
 phone .txt -> preview/parser -> explicit confirmation    -> SQLite store
                                                            | query + ACL
-admin browser -> authenticated management API              | MCP stdio clients
+admin browser -> loopback management API                   | MCP stdio clients
 ```
 
 One application, separate modules. CLI, management API and MCP use the same
@@ -78,18 +78,18 @@ No UI-driven backfill or iCloud backup parsing is offered.
 
 ## Security
 
-Administration is a loopback-only HTTP listener with a separate bearer
-credential, bounded requests, Host/Origin validation and no cookies. Tokens
-are entered in the page and held in memory. No external scripts, fonts or
-telemetry are loaded. Each MCP process receives its own client bearer token
+Administration is a loopback-only HTTP listener with no login, bounded JSON
+requests, Host/Origin validation and no cookies. It trusts local users and
+applications that can reach the management listener. No external scripts,
+fonts or telemetry are loaded. Each MCP process receives its own client bearer token
 through its trusted launch configuration. Tools do not accept a principal ID.
 All list/search/read/context/count/coverage/health/cursor paths recheck the
 client and conversation grant. ACL revisions invalidate cursors. No query
 response cache survives revocation; already delivered data cannot be recalled.
 
 This constrains service queries, not shell access by the same OS user.
-Untrusted clients need an isolated execution identity/environment without
-raw state, helper, keychain or host shell access. See SECURITY.md.
+Untrusted clients need an isolated execution environment without management
+listener, raw state, helper, keychain or host shell access. See SECURITY.md.
 
 ## Delivery stages and checks
 
@@ -101,6 +101,6 @@ raw state, helper, keychain or host shell access. See SECURITY.md.
 Synthetic tests cover parser multiline/DST/unsupported records, same-name
 conversations, repeated equal messages, reimport/overlap, batch withdrawal,
 late history/revisions, interrupted commits, source failure, pagination,
-cross-client queries/revocation and management authentication. Real LINE key
+cross-client queries/revocation and local management request boundaries. Real LINE key
 capture, data reads, session changes and macOS permission feasibility require
 separate informed authorization and are not implied by synthetic checks.

@@ -2,7 +2,7 @@
 // registry for runtime dependencies; it never publishes or reads LINE data.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -23,6 +23,8 @@ try {
   const cli = (...args) => execFileSync(bin, args, { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
   const value = (...args) => JSON.parse(cli(...args));
   assert.match(cli('--help'), /LINE History/); cli('init');
+  assert.equal(existsSync(join(state, 'history.sqlite')), true);
+  assert.equal(existsSync(join(state, 'admin.token')), false, 'packaged initialization has no management login credential');
   const account = value('account-create', 'Synthetic packaged account');
   const conversation = value('conversation-create', account.id, 'Synthetic packaged conversation');
   const text = join(folder, 'synthetic.txt'); writeFileSync(text, '2026/01/01\n08:00\tAlex\tinstalled package record\n');

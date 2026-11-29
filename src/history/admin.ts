@@ -5,7 +5,7 @@ import type { HistoryStore } from './store.js';
 import type { DesktopReader } from './desktop.js';
 import type { Collector } from './collector.js';
 import { parseExport, PARSER_VERSION } from './importer.js';
-import { equalCredential, errorCode } from './config.js';
+import { errorCode } from './config.js';
 import { HTML, CSS, JS } from './ui.js';
 
 const short = z.string().min(1).max(200);
@@ -33,7 +33,7 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.end(encoded);
 }
 
-export function createAdminServer(store: HistoryStore, adminToken: string, reader: Pick<DesktopReader, 'discover'>, collector: Pick<Collector, 'tick'>) {
+export function createAdminServer(store: HistoryStore, reader: Pick<DesktopReader, 'discover'>, collector: Pick<Collector, 'tick'>) {
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -52,8 +52,11 @@ export function createAdminServer(store: HistoryStore, adminToken: string, reade
       res.setHeader('Content-Type', path === '/' ? 'text/html; charset=utf-8' : path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
       res.end(path === '/' ? HTML : path.endsWith('.css') ? CSS : JS); return;
     }
-    const bearer = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1] ?? '';
-    if (!equalCredential(bearer, adminToken)) { json(res, 401, { error: 'ADMIN_AUTH_REQUIRED' }); return; }
+    // Local management deliberately has no login. Preserve browser-origin
+    // protections; native local processes are within the trusted boundary.
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
+      json(res, 403, { error: 'ORIGIN_DENIED' }); return;
+    }
     try {
       if (!path.startsWith('/api/')) throw new Error('NOT_FOUND');
       if (req.method === 'GET' && path === '/api/state') {

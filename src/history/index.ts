@@ -8,11 +8,11 @@ import { Collector } from './collector.js';
 import { createAdminServer } from './admin.js';
 import { serveMcp } from './mcp.js';
 import { parseExport, PARSER_VERSION } from './importer.js';
-import { adminCredential, errorCode, initialize, stateDirectory } from './config.js';
+import { errorCode, initialize, stateDirectory } from './config.js';
 
 const help = `LINE History 0.1.0
 Usage: line-history <command>
-  init                         Initialize private local storage and admin credential
+  init                         Initialize private local storage
   serve [port]                 Loopback management UI + background collector (default 3210)
   sync                         Reconcile selected conversations once
   source-inspect               Report fixed source-directory metadata counts (no keys/contents)
@@ -45,14 +45,14 @@ async function main(): Promise<void> {
   if (command === 'init') {
     const config = initialize(directory);
     const store = new HistoryStore(config.dbPath); store.close();
-    process.stdout.write(`Initialized LINE History.\nState: ${directory}\nAdmin credential file: ${config.tokenPath}\nRun line-history serve, then enter the credential in the local page.\n`);
+    process.stdout.write(`Initialized LINE History.\nState: ${directory}\nRun line-history serve, then open the local management page. No login is required.\n`);
     return;
   }
-  // MCP never initializes an empty store or administrative credential.
-  if (command !== 'mcp') adminCredential(directory);
+  // Operational commands use an explicitly initialized store. Local management
+  // has no login; MCP still requires its own client credential and grants.
   if (command === 'mcp' && !process.env.LINE_HISTORY_CLIENT_TOKEN) throw new Error('CLIENT_CREDENTIAL_REQUIRED');
   const dbPath = join(directory, 'history.sqlite');
-  if (command === 'mcp' && (!existsSync(dbPath) || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink())) throw new Error('INITIALIZE_FIRST');
+  if (!existsSync(dbPath) || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('INITIALIZE_FIRST');
   const store = new HistoryStore(dbPath);
   const out = (value: unknown) => process.stdout.write(JSON.stringify(value, null, 2) + '\n');
   const required = (index: number) => { if (!args[index]) throw new Error('ARGUMENT_REQUIRED'); return args[index]; };
@@ -63,7 +63,7 @@ async function main(): Promise<void> {
       case 'serve': {
         const port = Number(args[0] ?? 3210);
         if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('INVALID_PORT');
-        const server = createAdminServer(store, adminCredential(directory), new DesktopReader(), collector);
+        const server = createAdminServer(store, new DesktopReader(), collector);
         await new Promise<void>((accept, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', accept); });
         server.requestTimeout = 30_000;
         server.headersTimeout = 10_000;

@@ -5,12 +5,10 @@ import { createAdminServer } from '../dist/history/admin.js';
 import { HistoryStore } from '../dist/history/store.js';
 import { HISTORY_TOOLS, invokeHistoryTool } from '../dist/history/mcp.js';
 
-const ADMIN_TOKEN = 'synthetic-administrator-credential-32-characters';
-
 async function fixture(t) {
   const store = new HistoryStore(':memory:');
   let discoveries = 0, syncs = 0;
-  const server = createAdminServer(store, ADMIN_TOKEN, {
+  const server = createAdminServer(store, {
     discover: async () => { discoveries++; return { accountId: 'synthetic-native-account', version: 'synthetic/1', conversations: [] }; },
   }, { tick: async () => { syncs++; } });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -24,7 +22,6 @@ async function fixture(t) {
     const bytes = options.raw === undefined ? data === undefined ? undefined : Buffer.from(JSON.stringify(data)) : Buffer.from(options.raw);
     const headers = {
       Host: `127.0.0.1:${port}`,
-      ...(options.token === null ? {} : { Authorization: `Bearer ${options.token ?? ADMIN_TOKEN}` }),
       ...(bytes ? { 'Content-Type': 'application/json', 'Content-Length': bytes.length } : {}),
       ...options.headers,
     };
@@ -48,21 +45,18 @@ async function fixture(t) {
   return { store, call, port, discoveries: () => discoveries, syncs: () => syncs };
 }
 
-test('management state requires separate admin credential and never returns credentials', async t => {
+test('local management opens without login and never returns client credentials', async t => {
   const f = await fixture(t);
   const client = f.store.createClient('Synthetic Client');
   assert.equal((await f.call('/')).status, 200);
-  assert.equal((await f.call('/api/state', undefined, { token: null })).status, 401);
-  assert.equal((await f.call('/api/state', undefined, { token: 'wrong-credential' })).status, 401);
-  assert.equal((await f.call('/api/state', undefined, { token: client.token })).status, 401);
-  assert.throws(() => f.store.authenticate(ADMIN_TOKEN), /UNAUTHORIZED/);
   const response = await f.call('/api/state');
   assert.equal(response.status, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
   assert.match(response.headers['content-security-policy'], /frame-ancestors 'none'/);
   assert.equal(JSON.stringify(response.value).includes(client.token), false);
   assert.equal(JSON.stringify(response.value).includes('token_hash'), false);
-  assert.equal(JSON.stringify(response.value).includes(ADMIN_TOKEN), false);
+  assert.equal((await f.call('/api/state', undefined, { headers: { Authorization: 'Bearer unused-legacy-admin-token' } })).status, 200);
+  assert.throws(() => f.store.authenticate('unused-legacy-admin-token'), /UNAUTHORIZED/);
 });
 
 test('Host and Origin checks reject browser cross-origin operations before reader invocation', async t => {
@@ -72,6 +66,7 @@ test('Host and Origin checks reject browser cross-origin operations before reade
     { Host: `localhost:${f.port}` },
     { Origin: 'https://attacker.example' },
     { Origin: 'null' },
+    { 'Sec-Fetch-Site': 'cross-site' },
   ]) {
     const result = await f.call('/api/desktop/discover', {}, { headers });
     assert.equal(result.status, 403);
@@ -80,6 +75,23 @@ test('Host and Origin checks reject browser cross-origin operations before reade
   assert.equal(f.discoveries(), 0);
   assert.equal((await f.call('/api/desktop/discover', {}, { headers: { Origin: `http://127.0.0.1:${f.port}` } })).status, 200);
   assert.equal(f.discoveries(), 1);
+});
+
+test('browser cross-site API reads and writes are blocked while opening the page remains available', async t => {
+  const f = await fixture(t);
+  const headers = { 'Sec-Fetch-Site': 'cross-site' };
+  assert.equal((await f.call('/', undefined, { headers })).status, 200);
+  assert.equal((await f.call('/api/state', undefined, { headers })).status, 403);
+  assert.equal((await f.call('/api/accounts', { label: 'Rejected account' }, { headers })).status, 403);
+  assert.equal(f.store.accounts().length, 0);
+  const preflight = await f.call('/api/accounts', undefined, {
+    method: 'OPTIONS', headers: { Origin: 'https://attacker.example', 'Access-Control-Request-Method': 'POST' },
+  });
+  assert.equal(preflight.status, 403);
+  assert.equal(preflight.headers['access-control-allow-origin'], undefined);
+  assert.equal((await f.call('/api/accounts', { label: 'Local account' }, {
+    headers: { Origin: `http://127.0.0.1:${f.port}`, 'Sec-Fetch-Site': 'same-origin' },
+  })).status, 200);
 });
 
 test('invalid management inputs fail without private diagnostics or state writes', async t => {
@@ -103,7 +115,10 @@ test('invalid management inputs fail without private diagnostics or state writes
     assert.equal(JSON.stringify(response.value).includes('/private/'), false);
   }
   assert.equal((await f.call('/api/accounts', undefined, { raw: '{invalid' })).value.error, 'INVALID_JSON');
-  assert.equal((await f.call('/api/accounts', {}, { headers: { 'Content-Type': 'text/plain' } })).value.error, 'JSON_REQUIRED');
+  for (const contentType of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=synthetic']) {
+    assert.equal((await f.call('/api/accounts', { label: 'Rejected account' }, { headers: { 'Content-Type': contentType } })).value.error, 'JSON_REQUIRED');
+  }
+  assert.equal(f.store.accounts().length, 1, 'form-compatible request types cannot mutate local management state');
   assert.equal(f.store.batches().length, 0);
 });
 
@@ -121,8 +136,8 @@ test('large canonical text uploads remain valid within the advertised file limit
 
 test('malformed request targets and non-API mutation aliases do not execute operations', async t => {
   const f = await fixture(t);
-  assert.equal((await f.call('http://[', undefined, { token: null })).status, 400);
-  assert.equal((await f.call('//attacker.example/api/state', undefined, { token: null })).status, 400);
+  assert.equal((await f.call('http://[')).status, 400);
+  assert.equal((await f.call('//attacker.example/api/state')).status, 400);
   const account = f.store.createAccount('Synthetic Account');
   const conversation = f.store.createConversation(account.id, 'Synthetic Conversation');
   for (const path of [`/other/conversations/${conversation.id}`, `/api/conversations/${conversation.id}/extra`]) {
@@ -185,7 +200,7 @@ test('MCP exports only read tools and rejects client identity or management inje
   assert.ok(HISTORY_TOOLS.every(tool => tool.annotations.readOnlyHint));
   assert.throws(() => invokeHistoryTool(f.store, client.token, 'history_search', { clientId: 'other-principal' }));
   assert.throws(() => invokeHistoryTool(f.store, client.token, 'history_import', {}), /UNKNOWN_TOOL/);
-  assert.throws(() => invokeHistoryTool(f.store, ADMIN_TOKEN, 'history_health', {}), /UNAUTHORIZED/);
+  assert.throws(() => invokeHistoryTool(f.store, 'unregistered-client-credential', 'history_health', {}), /UNAUTHORIZED/);
   f.store.revokeClient(client.id);
   assert.throws(() => invokeHistoryTool(f.store, client.token, 'history_health', {}), /UNAUTHORIZED/);
 });

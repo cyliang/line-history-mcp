@@ -15,18 +15,20 @@ node dist/history/index.js init
 node dist/history/index.js serve
 ```
 
-Open `http://127.0.0.1:3210`. Retrieve the administrator credential locally and
-enter it into the page; do not paste it in an issue, chat or diagnostic log:
-
-```sh
-cat "$HOME/Library/Application Support/LINE History/admin.token"
-```
+Open `http://127.0.0.1:3210` to use the management page directly; no management
+login or token is required. The listener trusts local users and applications
+that can reach it. It retains exact Host/Origin checks and bounded JSON requests.
+MCP client credentials and conversation grants remain separate and mandatory.
 
 State defaults to `~/Library/Application Support/LINE History/` (0700), with
-`history.sqlite` (0600), SQLite WAL/SHM and `admin.token` (0600). Set
+`history.sqlite` (0600) and SQLite WAL/SHM. Set
 `LINE_HISTORY_HOME` to a private directory to override it. Never use a shared
 directory, a Git-tracked folder, or an unencrypted cloud-synced state directory.
 Use FileVault or equivalent protection for the unencrypted application DB.
+
+Older installations may contain `admin.token`. It is no longer read or needed
+and may be removed after upgrading. It is unrelated to the LINE database key
+in macOS Keychain and to the MCP client credentials stored by their clients.
 
 `serve [port]` always binds **127.0.0.1**; no bind-address option is provided.
 It runs the collector every 60 seconds, only for explicitly enabled native
@@ -36,7 +38,7 @@ pass. Run `--help` for the administrative CLI equivalents.
 `status` prints counts, stable internal IDs and fixed diagnostic codes; it omits
 conversation/account labels, import filenames and message samples. Detailed
 history and import previews are available only through explicit query/preview
-operations and the authenticated management page.
+operations and the local management page.
 
 ## Text-first workflow
 
@@ -257,8 +259,8 @@ node dist/history/index.js backup /private/backup/history.sqlite
 
 The destination must not exist and is set to 0600. Backups include raw imports,
 message history, ACLs, hashed client credentials and the cursor-signing secret;
-protect and encrypt them. Copy `admin.token` separately with 0600 permissions if
-the same management credential is wanted. Keychain keys are not in the DB backup.
+protect and encrypt them. No management token is needed for backup or restore.
+Keychain keys are not in the DB backup.
 To restore, stop **all** processes, preserve the current state as a rollback
 copy, replace `history.sqlite` with the backup, remove only its stale service
 `-wal`/`-shm` companions, enforce 0700/0600, and restart. Do not mix one backup's

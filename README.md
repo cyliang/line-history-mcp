@@ -15,7 +15,7 @@
   批次、時間精度、時區與缺漏，不把 Desktop 當成全部歷史的唯一權威。
 - **文字歷史匯入**：建立歷史對話、上傳 `.txt`、預覽後確認、重匯冪等及
   批次撤回。保留多行、附件占位與不支援內容；疑似重複保留歧義。
-- **本機管理頁**：獨立管理憑證、loopback 監聽，管理對話、同步、批次與
+- **本機管理頁**：直接開啟、不需登入，僅 loopback 監聽，管理對話、同步、批次與
   client 授權；顯示涵蓋日期及已知缺漏。
 - **持續收集**：一般程式完成全選定範圍的增量合併，支援晚到歷史、修訂、
   重啟、原子 checkpoint、失敗重試與失效停止；不呼叫 LLM。
@@ -33,11 +33,9 @@ node dist/history/index.js init
 node dist/history/index.js serve
 ```
 
-開啟 `http://127.0.0.1:3210`，在本機讀取初始化產生的管理憑證：
-
-```sh
-cat "$HOME/Library/Application Support/LINE History/admin.token"
-```
+開啟 `http://127.0.0.1:3210` 即可使用管理頁，不需輸入管理憑證。
+管理介面信任能連到此本機服務的使用者與程式；MCP client 仍需各自的
+憑證與對話授權。服務保留 Host／Origin 檢查，不提供遠端管理入口。
 
 在頁面建立帳號與歷史對話，再選檔預覽、確認匯入。第一版支援 UTF-8 或
 UTF-16LE BOM，日期標頭 `YYYY/MM/DD`／`YYYY.MM.DD`，以及

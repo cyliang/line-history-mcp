@@ -1,5 +1,4 @@
-import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -13,26 +12,9 @@ export function privateDirectory(path: string): void {
   chmodSync(path, 0o700);
 }
 
-export function initialize(path: string): { dbPath: string; tokenPath: string } {
+export function initialize(path: string): { dbPath: string } {
   privateDirectory(path);
-  const tokenPath = join(path, 'admin.token');
-  if (!existsSync(tokenPath)) writeFileSync(tokenPath, randomBytes(32).toString('base64url') + '\n', { mode: 0o600, flag: 'wx' });
-  if (!lstatSync(tokenPath).isFile() || lstatSync(tokenPath).isSymbolicLink()) throw new Error('UNSAFE_CREDENTIAL_FILE');
-  chmodSync(tokenPath, 0o600);
-  return { dbPath: join(path, 'history.sqlite'), tokenPath };
-}
-
-export function adminCredential(path: string): string {
-  const tokenPath = join(path, 'admin.token');
-  if (!existsSync(tokenPath) || !lstatSync(tokenPath).isFile() || lstatSync(tokenPath).isSymbolicLink() || (lstatSync(tokenPath).mode & 0o077)) throw new Error('INITIALIZE_FIRST');
-  const token = readFileSync(tokenPath, 'utf8').trim();
-  if (token.length < 32) throw new Error('INVALID_ADMIN_CREDENTIAL');
-  return token;
-}
-
-export function equalCredential(actual: string, expected: string): boolean {
-  const digest = (s: string) => createHash('sha256').update(s).digest();
-  return timingSafeEqual(digest(actual), digest(expected));
+  return { dbPath: join(path, 'history.sqlite') };
 }
 
 export function errorCode(error: unknown): string {

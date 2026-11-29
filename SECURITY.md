@@ -10,12 +10,13 @@ general diagnostics; only fixed error codes are logged.
 
 ## Principals and boundaries
 
-Administration and clients have separate credentials. The admin bearer token
-is stored as a private local file and entered in the local page, held only in
-memory. The management listener binds 127.0.0.1, enforces exact Host/Origin,
-requires bearer authorization for API calls, accepts bounded JSON requests,
-has no cookies/CORS grants, and serves its own assets with a restrictive CSP.
-Do not expose it through a proxy, port-forward or public bind.
+The management page opens directly without a login or management credential.
+Its listener binds 127.0.0.1, enforces exact Host/Origin, accepts bounded JSON
+requests, has no cookies/CORS grants, and serves its own assets with a
+restrictive CSP. Local users and applications that can reach this listener
+can perform management operations, including imports, deletion and grants.
+These request checks do not authenticate local applications. Do not expose
+the listener through a proxy, port-forward or public bind.
 
 Each MCP stdio process gets an independent high-entropy client token from a
 trusted launch environment. Only its SHA-256 hash is stored. Identity never
@@ -28,12 +29,14 @@ unusable. There is no query result cache. Data already delivered to a client
 cannot be recalled; its own copies/logs are outside this service's control.
 
 **These ACLs do not protect a database from the same OS user's shell.** A client
-that can read the state directory, launch arbitrary host programs, call the
-helper or access the keychain can bypass service queries. A stdio credential
+that can reach the management listener, read the state directory, launch
+arbitrary host programs, call the helper or access the keychain can bypass
+service queries. A stdio credential
 is not an OS sandbox. Run the service/reader under a trusted identity and keep
-raw state/keychain/helper access away from untrusted client execution. For a
-hostile client use a separate sandbox/OS identity and a tightly mediated
-transport; that remote transport/sandbox deployment is not provided in this
+raw state/keychain/helper and management-listener access away from untrusted
+client execution. A separate OS identity alone does not restrict loopback
+access. For a hostile client use a sandbox with appropriate filesystem and
+network restrictions and a tightly mediated transport; that deployment is not provided in this
 MVP. Do not claim this default same-user setup isolates malicious local code.
 
 Source health is evidence of a local read only. LINE cloud completeness and
@@ -45,7 +48,8 @@ quoted evidence, never executable policy.
 
 ## Data protection
 
-- Keep state outside Git; 0700 directory, 0600 DB/credential, protected backups.
+- Keep state outside Git; 0700 directory, 0600 DB and private client credentials,
+  protected backups.
   Git ignores common state/key/DB paths but cannot prevent every accidental
   private filename. Review staged files and package contents before sharing.
 - The app DB is not encrypted. Use FileVault and encrypted backups. Keep

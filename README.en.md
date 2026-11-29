@@ -15,7 +15,7 @@ authorized validation. Do not treat synthetic tests as production acceptance.
   Validates a quiet DB/WAL copy window and SQLite integrity before extraction.
 - Saves selected conversations in its own SQLite store, with raw evidence,
   message/sender IDs, revisions, batches and time uncertainty.
-- Provides authenticated loopback administration for text preview, confirmation,
+- Provides loopback administration without a login for text preview, confirmation,
   idempotent reimport, batch withdrawal, collection, grants and source health.
 - Reconciles the whole selected local history in a background program, catching
   late old records and revisions; commits observations/checkpoint atomically.
@@ -36,10 +36,11 @@ node dist/history/index.js init
 node dist/history/index.js serve
 ```
 
-Open `http://127.0.0.1:3210`, retrieve the administrator credential locally from
-`~/Library/Application Support/LINE History/admin.token`, and enter it in the
-page. Create an account/conversation, choose a `.txt` and time zone, inspect its
-preview, then confirm. Credentials are not placed in URLs or browser storage.
+Open `http://127.0.0.1:3210` to use the management page directly. It trusts local
+users and applications that can reach the listener; MCP clients still need
+their own credentials and conversation grants. Exact Host/Origin checks remain,
+and no remote management endpoint is provided. Create an account/conversation,
+choose a `.txt` and time zone, inspect its preview, then confirm.
 
 The synthetic-validated parser supports UTF-8 or BOM UTF-16LE, `YYYY/MM/DD` or
 `YYYY.MM.DD` headers and `HH:mm<TAB>sender<TAB>text` with multiline continuations.
