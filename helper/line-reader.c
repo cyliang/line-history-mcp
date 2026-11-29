@@ -45,6 +45,7 @@
 #define MAX_FILE_BYTES (2LL << 30)
 #define MAX_LIST 50000
 #define MAX_DB_ENTRIES 256
+#define MAIN_DB_SELECTION "unique-nonhidden-edb-v2"
 
 static int out_fd = -1;
 static char out_real[PATH_MAX];
@@ -340,6 +341,18 @@ static int same_bytes(const char *src, const char *dst) {
   return ok;
 }
 
+// Locate one candidate by filename shape rather than a historical prefix.
+// The trusted reader must still validate decryption, schema and account.
+// Keep the legacy selector above untouched. Only a nonhidden, nonempty stem
+// without '_' and an ASCII .edb extension qualifies; lstat requires a file.
+static int is_verified_edb(const char *n) {
+  size_t l = strlen(n);
+  return l > 4 && n[0] != '.' && !strchr(n, '_') && n[l - 4] == '.' &&
+    (n[l - 3] == 'e' || n[l - 3] == 'E') &&
+    (n[l - 2] == 'd' || n[l - 2] == 'D') &&
+    (n[l - 1] == 'b' || n[l - 1] == 'B');
+}
+
 // Product readers must not silently choose one of several account databases.
 // Legacy snapshot keeps its original discovery semantics for upstream callers.
 static const char *find_verified_db(const char *db_dir, char *name, size_t cap) {
@@ -356,7 +369,7 @@ static const char *find_verified_db(const char *db_dir, char *name, size_t cap) 
     errno = 0;
     entry = readdir(d);
     if (!entry) { scan_error = errno; break; }
-    if (!is_edb(entry->d_name) || strchr(entry->d_name, '_')) continue;
+    if (!is_verified_edb(entry->d_name)) continue;
     char path[PATH_MAX];
     struct stat st;
     snprintf(path, sizeof path, "%s/%s", db_dir, entry->d_name);
@@ -389,7 +402,7 @@ static void cmd_inspect_db(void) {
   DIR *d = fdopendir(fd);
   if (!d) { close(fd); fail("SOURCE_UNAVAILABLE"); }
   buf b = {0};
-  putraw(&b, "{\"ok\":true,\"scope\":\"line-desktop-db-directory\",\"entries\":[");
+  putraw(&b, "{\"ok\":true,\"scope\":\"line-desktop-db-directory\",\"mainDbSelection\":\"" MAIN_DB_SELECTION "\",\"entries\":[");
   int entries = 0, files = 0, directories = 0, symlinks = 0, other = 0, truncated = 0, scan_error = 0;
   for (;;) {
     errno = 0;
@@ -464,7 +477,7 @@ static void cmd_verified_snapshot(const char *fifo) {
   if (key_ok) send_key(fifo, key);
   memset(key, 0, sizeof key);
   buf b = {0};
-  putraw(&b, "{\"ok\":true,\"db\":\"m.edb\",\"snapshotConsistency\":\"quiet-window-v1\",\"keySent\":");
+  putraw(&b, "{\"ok\":true,\"db\":\"m.edb\",\"snapshotConsistency\":\"quiet-window-v1\",\"mainDbSelection\":\"" MAIN_DB_SELECTION "\",\"keySent\":");
   putraw(&b, key_ok ? "true" : "false");
   if (fifo && !key_ok) { putraw(&b, ",\"keyError\":"); putstr(&b, err); }
   putraw(&b, "}\n");

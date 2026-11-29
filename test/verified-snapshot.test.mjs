@@ -2,7 +2,7 @@
 // synthetic SQLite files; no LINE History modules, LINE data, keychain or UI.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ const app = join(folder, 'LINE Reader Test.app');
 const binary = join(app, 'Contents/MacOS/line-reader');
 const home = join(folder, 'home');
 const dbdir = join(home, 'Library/Containers/jp.naver.line.mac/Data/Library/Containers/jp.naver.line/Data/db');
-const source = join(dbdir, 'qwbsynthetic.edb');
+const source = join(dbdir, 'nativehistory.EDB');
 const wal = source + '-wal';
 let writer;
 const output = () => mkdtempSync(join(folder, 'out-'));
@@ -37,11 +37,16 @@ try {
 
   mkdirSync(dbdir, { recursive: true });
   writeFileSync(join(dbdir, 'qwb_backup_ignored.edb'), 'synthetic backup candidate');
+  writeFileSync(join(dbdir, 'anotherprefix_album.edb'), 'x'.repeat(10000));
   writeFileSync(join(dbdir, 'unrelated.sqlite'), 'synthetic unrelated file');
+  writeFileSync(join(dbdir, '.hidden.edb'), 'synthetic hidden file');
+  writeFileSync(join(dbdir, '.edb'), 'synthetic empty stem');
+  mkdirSync(join(dbdir, 'directory.edb'));
+  symlinkSync(join(folder, 'missing-target'), join(dbdir, 'link.edb'));
   const missingDatabase = output();
   assert.notEqual(run(missingDatabase).status, 0);
   assert.equal(result(missingDatabase).error, 'SOURCE_DATABASE_MISSING');
-  console.log('✓ directory without an eligible main database is distinguished from a missing directory');
+  console.log('✓ underscore siblings, hidden/empty-stem names, directories and symlinks are excluded');
 
   if (process.getuid() !== 0) {
     const denied = output();
@@ -71,6 +76,7 @@ os._exit(0)
   const stable = output();
   assert.equal(run(stable).status, 0);
   assert.equal(result(stable).snapshotConsistency, 'quiet-window-v1');
+  assert.equal(result(stable).mainDbSelection, 'unique-nonhidden-edb-v2');
   assert.equal(result(stable).keySent, false);
   assert.deepEqual(readFileSync(join(stable, 'm.edb')), beforeDb);
   assert.deepEqual(readFileSync(join(stable, 'm.edb-wal')), beforeWal);
@@ -84,16 +90,26 @@ print(json.dumps({'integrity':con.execute('PRAGMA integrity_check').fetchone()[0
   assert.deepEqual(integrity, { integrity: 'ok', body: 'synthetic WAL record' });
   assert.deepEqual(readFileSync(source), beforeDb, 'source database remains unchanged');
   assert.deepEqual(readFileSync(wal), beforeWal, 'source WAL remains unchanged');
-  console.log('✓ verified quiet-window DB/WAL snapshot retains committed data without copying SHM');
+  console.log('✓ non-qwb uppercase .EDB primary retains verified DB/WAL data while larger underscore siblings are ignored');
 
-  const other = join(dbdir, 'qwbanother.edb');
-  writeFileSync(other, 'another synthetic account candidate');
-  const ambiguous = output();
-  assert.notEqual(run(ambiguous).status, 0);
-  assert.equal(result(ambiguous).error, 'SOURCE_AMBIGUOUS');
-  assert.equal(existsSync(join(ambiguous, 'm.edb')), false);
-  rmSync(other);
-  console.log('✓ multiple account database candidates fail closed');
+  for (const basename of ['qwbanother.edb', 'differentprimary.edb']) {
+    const other = join(dbdir, basename);
+    writeFileSync(other, 'another synthetic account candidate');
+    const ambiguous = output();
+    assert.notEqual(run(ambiguous).status, 0);
+    assert.equal(result(ambiguous).error, 'SOURCE_AMBIGUOUS');
+    assert.equal(existsSync(join(ambiguous, 'm.edb')), false);
+    rmSync(other);
+  }
+  console.log('✓ qwb/non-qwb and two non-qwb primary candidates both fail closed across prefixes');
+
+  const legacy = output();
+  const legacyRun = spawnSync(binary, ['snapshot', '--out', legacy], {
+    env: { LINE_READER_TEST_HOME: home }, encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(legacyRun.status, 0);
+  assert.equal(readFileSync(join(legacy, 'm.edb'), 'utf8'), 'synthetic backup candidate');
+  console.log('✓ legacy snapshot retains its original qwb-only selector and fallback');
 
   writer = spawn('python3', ['-u', '-c', `
 import sys,time
@@ -114,7 +130,7 @@ with open(sys.argv[1],'r+b',buffering=0) as out:
   assert.equal(existsSync(join(busy, 'm.edb')), false);
   assert.equal(existsSync(join(busy, 'm.edb-wal')), false);
   console.log('✓ changing WAL is rejected after bounded retries and partial copies are removed');
-  console.log(`verified snapshot: ${process.getuid() !== 0 ? 6 : 5} checks passed (synthetic files; direct native test helper).`);
+  console.log(`verified snapshot: ${process.getuid() !== 0 ? 7 : 6} checks passed (synthetic files; direct native test helper).`);
 } finally {
   if (writer && writer.exitCode === null) {
     const exited = new Promise(resolve => writer.once('exit', resolve));

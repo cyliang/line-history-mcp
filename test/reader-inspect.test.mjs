@@ -43,7 +43,7 @@ try {
     const out = outDir();
     assert.equal(run(out).status, 0);
     assert.deepEqual(result(out), {
-      ok: true, scope: 'line-desktop-db-directory', entries: [],
+      ok: true, scope: 'line-desktop-db-directory', mainDbSelection: 'unique-nonhidden-edb-v2', entries: [],
       counts: { entries: 0, files: 0, directories: 0, symlinks: 0, other: 0 }, limit: 256, truncated: false,
     });
   });
