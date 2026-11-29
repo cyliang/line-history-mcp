@@ -15,6 +15,7 @@
 //   open -W -n -g -j -a "LINE Reader.app" --args <command> ...
 //
 // Commands (DIR: an existing folder owned by you with mode 0700):
+//   inspect-db --out DIR                bounded metadata for the fixed DB directory; no keys or file contents
 //   verified-snapshot --out DIR [--key-fifo FIFO] verified quiet-window DB/WAL copy
 //   snapshot --out DIR [--key-fifo FIFO]   copy the message DB (+ -wal/-shm) to DIR/m.edb*
 //                                          and, with FIFO (inside DIR), send the DB key
@@ -43,6 +44,7 @@
 #define MAX_FILES 64
 #define MAX_FILE_BYTES (2LL << 30)
 #define MAX_LIST 50000
+#define MAX_DB_ENTRIES 256
 
 static int out_fd = -1;
 static char out_real[PATH_MAX];
@@ -372,6 +374,52 @@ static const char *find_verified_db(const char *db_dir, char *name, size_t cap) 
   return count == 1 ? NULL : count == 0 ? "SOURCE_DATABASE_MISSING" : "SOURCE_AMBIGUOUS";
 }
 
+// Metadata-only diagnostics for the existing fixed DB directory. This command
+// never opens a regular file, follows an entry symlink, requests a key, copies
+// a database, or recurses. Private basenames stay only in mode-0600 result.json.
+static void cmd_inspect_db(void) {
+  char db_dir[PATH_MAX];
+  snprintf(db_dir, sizeof db_dir, "%s%s", home, DB_REL);
+  int fd = open(db_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (fd < 0) {
+    if (errno == ENOENT) fail("SOURCE_DIRECTORY_MISSING");
+    if (errno == EACCES || errno == EPERM) fail("SOURCE_ACCESS_DENIED");
+    fail("SOURCE_UNAVAILABLE");
+  }
+  DIR *d = fdopendir(fd);
+  if (!d) { close(fd); fail("SOURCE_UNAVAILABLE"); }
+  buf b = {0};
+  putraw(&b, "{\"ok\":true,\"scope\":\"line-desktop-db-directory\",\"entries\":[");
+  int entries = 0, files = 0, directories = 0, symlinks = 0, other = 0, truncated = 0, scan_error = 0;
+  for (;;) {
+    errno = 0;
+    struct dirent *entry = readdir(d);
+    if (!entry) { scan_error = errno; break; }
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+    if (entries == MAX_DB_ENTRIES) { truncated = 1; break; }
+    struct stat st;
+    if (fstatat(dirfd(d), entry->d_name, &st, AT_SYMLINK_NOFOLLOW)) { scan_error = errno; break; }
+    const char *type;
+    if (S_ISREG(st.st_mode)) { type = "file"; files++; }
+    else if (S_ISDIR(st.st_mode)) { type = "directory"; directories++; }
+    else if (S_ISLNK(st.st_mode)) { type = "symlink"; symlinks++; }
+    else { type = "other"; other++; }
+    putraw(&b, entries++ ? ",{\"name\":" : "{\"name\":");
+    putstr(&b, entry->d_name);
+    putraw(&b, ",\"type\":");
+    putstr(&b, type);
+    if (S_ISREG(st.st_mode)) putf(&b, ",\"bytes\":%lld", (long long)st.st_size);
+    putraw(&b, "}");
+  }
+  closedir(d);
+  if (scan_error == EACCES || scan_error == EPERM) fail("SOURCE_ACCESS_DENIED");
+  if (scan_error) fail("SOURCE_UNAVAILABLE");
+  putf(&b, "],\"counts\":{\"entries\":%d,\"files\":%d,\"directories\":%d,\"symlinks\":%d,\"other\":%d}",
+       entries, files, directories, symlinks, other);
+  putf(&b, ",\"limit\":%d,\"truncated\":%s}\n", MAX_DB_ENTRIES, truncated ? "true" : "false");
+  write_result(&b);
+}
+
 static void cmd_verified_snapshot(const char *fifo) {
   char db_dir[PATH_MAX], name[NAME_MAX + 1], current[NAME_MAX + 1];
   snprintf(db_dir, sizeof db_dir, "%s%s", home, DB_REL);
@@ -512,7 +560,7 @@ int main(int argc, char **argv) {
     else nrest = MAX_FILES + 1;
   }
   if (!out) {
-    fprintf(stderr, "usage: line-reader snapshot|verified-snapshot|copy|list --out DIR ...\n");
+    fprintf(stderr, "usage: line-reader inspect-db|snapshot|verified-snapshot|copy|list --out DIR ...\n");
     return 2;
   }
 #ifdef LINE_READER_TEST
@@ -529,7 +577,11 @@ int main(int argc, char **argv) {
 
   char data[PATH_MAX], data_real[PATH_MAX];
   snprintf(data, sizeof data, "%s%s", home, DATA_REL);
-  if (!strcmp(cmd, "verified-snapshot") && nrest == 0) cmd_verified_snapshot(fifo);
+  if (!strcmp(cmd, "inspect-db")) {
+    if (fifo || nrest != 0) fail("INVALID_INSPECT_ARGUMENTS");
+    cmd_inspect_db();
+  }
+  else if (!strcmp(cmd, "verified-snapshot") && nrest == 0) cmd_verified_snapshot(fifo);
   else if (!strcmp(cmd, "snapshot") && nrest == 0) cmd_snapshot(fifo);
   else if (!strcmp(cmd, "copy") || (!strcmp(cmd, "list") && nrest == 1)) {
     if (!realpath(data, data_real)) fail("LINE data folder not found: %s", data);
