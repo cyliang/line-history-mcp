@@ -210,6 +210,43 @@ export class HistoryStore {
       return this.adminConversations().find(c => c.id === id)!;
     });
   }
+  /** The caller verifies enabled selections against trusted Desktop discovery.
+   * Persist only the selected stable identity, never the entire chat catalog or
+   * a name-based match with a text-import conversation. */
+  setDesktopCollected(nativeAccountId: string, nativeChatId: string, name: string | null, enabled: boolean) {
+    if (typeof nativeAccountId !== "string" || !nativeAccountId.trim() || nativeAccountId.length > 256 ||
+        typeof nativeChatId !== "string" || !nativeChatId.trim() || nativeChatId.length > 256) fail("invalid_id");
+    if (typeof enabled !== "boolean") fail("invalid_collection");
+    if (name !== null && (typeof name !== "string" || name.length > 500)) fail("invalid_name");
+    const displayName = name?.trim() ? name : "未命名對話";
+    return this.tx(() => {
+      let account = this.get("SELECT id FROM accounts WHERE native_id=?", nativeAccountId);
+      if (!account) {
+        if (!enabled) return null;
+        account = { id: randomUUID() };
+        this.run("INSERT INTO accounts(id,label,native_id) VALUES(?,?,?)", account.id, "我的 LINE", nativeAccountId);
+      }
+      let c = this.get("SELECT * FROM conversations WHERE account_id=? AND native_chat_id=?", account.id, nativeChatId);
+      // Disabling remains available when Desktop is unavailable or a source
+      // needs repair; it must not create or reconfigure any source metadata.
+      if (!enabled && !c) return null;
+      if (enabled) {
+        const source = this.get("SELECT native_account_id FROM sources WHERE account_id=?", account.id);
+        if (source && source.native_account_id !== nativeAccountId) fail("ACCOUNT_CHANGED");
+        if (!source) this.run("INSERT INTO sources(id,account_id,native_account_id) VALUES(?,?,?)", randomUUID(), account.id, nativeAccountId);
+        if (!c) {
+          c = { id: randomUUID(), name: displayName, collected: 0 };
+          this.run("INSERT INTO conversations(id,account_id,name,native_chat_id) VALUES(?,?,?,?)", c.id, account.id, displayName, nativeChatId);
+        }
+      }
+      // Repeated clicks/retries preserve query cursors and client revisions.
+      if (Boolean(c!.collected) !== enabled) {
+        this.run("UPDATE conversations SET collected=? WHERE id=?", Number(enabled), c!.id);
+        this.changed([c!.id]);
+      }
+      return { id: c!.id as string, accountId: account.id as string, name: c!.name as string, nativeChatId, collected: enabled };
+    });
+  }
   deleteConversation(id: string) {
     this.conversation(id);
     this.tx(() => {
@@ -580,17 +617,22 @@ export class HistoryStore {
     });
     return this.sources().find(s => s.id === sourceId) ?? fail("source_not_found");
   }
-  applySnapshot(sourceId: string, snapshot: DesktopSnapshot, leaseToken?: string) {
+  applySnapshot(sourceId: string, snapshot: DesktopSnapshot, leaseToken?: string, requestedChatIds?: string[]) {
     const source = this.get("SELECT * FROM sources WHERE id=?", sourceId) ?? fail("source_not_found");
     this.checkLease(source, leaseToken);
     if (source.state === "stopped") fail("source_stopped");
     if (source.native_account_id !== snapshot.accountId) fail("ACCOUNT_CHANGED");
-    if (!snapshot.version || !snapshot.checkpoint || !Number.isFinite(Date.parse(snapshot.acquiredAt))) fail("invalid_snapshot");
+    if (!snapshot.version || !snapshot.checkpoint || !Number.isFinite(Date.parse(snapshot.acquiredAt)) || !Array.isArray(snapshot.conversations)) fail("invalid_snapshot");
+    // A collector must validate against the IDs it actually asked the reader
+    // for. Current selections can change while that asynchronous read runs.
+    const expected = requestedChatIds ?? this.all("SELECT native_chat_id FROM conversations WHERE account_id=? AND collected=1", source.account_id).map(c => c.native_chat_id);
+    if (!Array.isArray(expected) || expected.some(id => typeof id !== "string" || !id.trim() || id.length > 256) ||
+        new Set(expected).size !== expected.length) fail("invalid_snapshot");
+    const requested = new Set<string>(expected);
     const seenChats = new Set<string>();
     for (const chat of snapshot.conversations) {
       if (seenChats.has(chat.nativeChatId)) fail("duplicate_snapshot_chat"); seenChats.add(chat.nativeChatId);
-      const c = this.get("SELECT id FROM conversations WHERE account_id=? AND native_chat_id=? AND collected=1", source.account_id, chat.nativeChatId);
-      if (!c) fail("conversation_not_collected");
+      if (!requested.has(chat.nativeChatId)) fail("invalid_snapshot");
       const nativeIds = new Set<string>();
       for (const p of chat.messages) {
         this.validateMessage(p); if (!p.nativeId || nativeIds.has(p.nativeId)) fail("invalid_native_message_id"); nativeIds.add(p.nativeId);
@@ -598,15 +640,14 @@ export class HistoryStore {
     }
     // A missing requested chat must be diagnosed by the reader, never treated
     // as a successful partial refresh. Otherwise stale records look current.
-    const expected = this.all("SELECT native_chat_id FROM conversations WHERE account_id=? AND collected=1", source.account_id);
-    if (expected.some(c => !seenChats.has(c.native_chat_id))) fail("incomplete_snapshot");
+    if (expected.some(id => !seenChats.has(id))) fail("incomplete_snapshot");
     this.tx(() => {
       const currentSource = this.get("SELECT * FROM sources WHERE id=?", sourceId) ?? fail("source_not_found");
       this.checkLease(currentSource, leaseToken);
       if (currentSource.state === "stopped") fail("source_stopped");
       if (currentSource.native_account_id !== snapshot.accountId) fail("ACCOUNT_CHANGED");
       const selectedNow = this.all("SELECT native_chat_id FROM conversations WHERE account_id=? AND collected=1", currentSource.account_id);
-      if (selectedNow.length !== seenChats.size || selectedNow.some(c => !seenChats.has(c.native_chat_id))) fail("collection_changed");
+      if (selectedNow.length !== requested.size || selectedNow.some(c => !requested.has(c.native_chat_id))) fail("collection_changed");
       const affected: string[] = [];
       for (const chat of snapshot.conversations) {
         const c = this.get("SELECT id FROM conversations WHERE account_id=? AND native_chat_id=? AND collected=1", currentSource.account_id, chat.nativeChatId)

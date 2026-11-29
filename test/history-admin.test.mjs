@@ -5,11 +5,11 @@ import { createAdminServer } from '../dist/history/admin.js';
 import { HistoryStore } from '../dist/history/store.js';
 import { HISTORY_TOOLS, invokeHistoryTool } from '../dist/history/mcp.js';
 
-async function fixture(t) {
+async function fixture(t, readDiscovery = async () => ({ accountId: 'synthetic-native-account', version: 'synthetic/1', conversations: [] })) {
   const store = new HistoryStore(':memory:');
   let discoveries = 0, syncs = 0;
   const server = createAdminServer(store, {
-    discover: async () => { discoveries++; return { accountId: 'synthetic-native-account', version: 'synthetic/1', conversations: [] }; },
+    discover: async () => { discoveries++; return readDiscovery(); },
   }, { tick: async () => { syncs++; } });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const port = server.address().port;
@@ -57,6 +57,114 @@ test('local management opens without login and never returns client credentials'
   assert.equal(JSON.stringify(response.value).includes('token_hash'), false);
   assert.equal((await f.call('/api/state', undefined, { headers: { Authorization: 'Bearer unused-legacy-admin-token' } })).status, 200);
   assert.throws(() => f.store.authenticate('unused-legacy-admin-token'), /UNAUTHORIZED/);
+});
+
+const nativeList = () => ({ accountId: 'synthetic-native-account', version: 'synthetic/1', conversations: [
+  { nativeChatId: 'native-one', name: 'Same Name' },
+  { nativeChatId: 'native-two', name: 'Same Name' },
+  { nativeChatId: 'native-unselected', name: 'Unselected' },
+] });
+const selection = (nativeChatId, enabled = true) => ({ nativeAccountId: 'synthetic-native-account', nativeChatId, enabled });
+
+test('discovery only lists native chats and direct selection creates stable selected records', async t => {
+  const f = await fixture(t, async () => nativeList());
+  const discovered = await f.call('/api/desktop/discover', {});
+  assert.equal(discovered.status, 200);
+  assert.equal(discovered.value.accountId, 'synthetic-native-account');
+  assert.deepEqual(discovered.value.conversations.map(c => [c.nativeChatId, c.conversationId, c.collected]), [
+    ['native-one', null, false], ['native-two', null, false], ['native-unselected', null, false],
+  ]);
+  assert.equal(f.store.accounts().length, 0);
+  assert.equal(f.store.sources().length, 0);
+  assert.equal(f.store.adminConversations().length, 0, 'listing must not persist unselected conversations');
+  const first = await f.call('/api/desktop/collection', selection('native-one'));
+  assert.equal(first.status, 200, JSON.stringify(first.value));
+  assert.equal(first.value.conversation.name, 'Same Name');
+  assert.equal(first.value.conversation.collected, true);
+  assert.equal(first.value.conversation.nativeChatId, 'native-one');
+  assert.equal(f.store.accounts().length, 1);
+  assert.equal(f.store.sources().length, 1);
+  assert.equal(f.store.accounts()[0].nativeId, 'synthetic-native-account');
+  assert.equal(f.store.adminConversations().length, 1);
+  assert.equal(f.discoveries(), 1, 'selection reuses the recent trusted discovery');
+  const repeat = await f.call('/api/desktop/collection', selection('native-one'));
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.value.conversation.id, first.value.conversation.id);
+  const second = await f.call('/api/desktop/collection', selection('native-two'));
+  assert.equal(second.status, 200);
+  assert.notEqual(second.value.conversation.id, first.value.conversation.id, 'equal names do not merge identities');
+  assert.equal(second.value.conversation.accountId, first.value.conversation.accountId);
+  assert.equal(f.store.sources().length, 1);
+  assert.equal(f.store.adminConversations().length, 2);
+  assert.equal(f.store.adminConversations().some(c => c.nativeChatId === 'native-unselected'), false);
+  const refreshed = await f.call('/api/desktop/discover', {});
+  assert.equal(refreshed.status, 200);
+  const saved = refreshed.value.conversations.filter(c => c.collected);
+  assert.deepEqual(saved.map(c => c.conversationId).sort(), [first.value.conversation.id, second.value.conversation.id].sort());
+});
+
+test('selection rejects unobserved identities and submitted names without persisting state', async t => {
+  const f = await fixture(t, async () => nativeList());
+  const forged = await f.call('/api/desktop/collection', { ...selection('native-one'), name: 'Client-supplied name' });
+  assert.equal(forged.status, 400);
+  assert.equal(forged.value.error, 'INVALID_ARGUMENTS');
+  assert.equal(f.discoveries(), 0);
+  const otherAccount = await f.call('/api/desktop/collection', { ...selection('native-one'), nativeAccountId: 'different-account' });
+  assert.equal(otherAccount.status, 400);
+  assert.equal(otherAccount.value.error, 'ACCOUNT_CHANGED');
+  const missingChat = await f.call('/api/desktop/collection', selection('missing-chat'));
+  assert.equal(missingChat.status, 400);
+  assert.equal(missingChat.value.error, 'CHAT_UNAVAILABLE');
+  for (const payload of [{ ...selection('native-one'), enabled: 'true' }, { ...selection('native-one'), nativeAccountId: '' }]) {
+    assert.equal((await f.call('/api/desktop/collection', payload)).value.error, 'INVALID_ARGUMENTS');
+  }
+  assert.equal(f.store.accounts().length, 0);
+  assert.equal(f.store.sources().length, 0);
+  assert.equal(f.store.adminConversations().length, 0);
+});
+
+test('unchecking works while the source is unavailable and preserves saved history and grants', async t => {
+  let unavailable = false;
+  const f = await fixture(t, async () => {
+    if (unavailable) throw Object.assign(new Error('private native diagnostics'), { code: 'SOURCE_ACCESS_DENIED' });
+    return nativeList();
+  });
+  const selected = (await f.call('/api/desktop/collection', selection('native-one'))).value.conversation;
+  const source = f.store.sources()[0], client = f.store.createClient('Synthetic Reader');
+  f.store.setGrant(client.id, selected.id, true);
+  f.store.applySnapshot(source.id, {
+    accountId: 'synthetic-native-account', version: 'synthetic/1', acquiredAt: '2026-01-01T00:00:00.000Z', checkpoint: 'synthetic-checkpoint',
+    conversations: [{ nativeChatId: 'native-one', name: 'Same Name', messages: [{
+      ordinal: 0, nativeId: 'synthetic-message', sender: 'Alex', senderId: 'synthetic-sender', timestamp: 1767225600000,
+      timeText: '2026-01-01T00:00:00.000Z', timePrecision: 'millisecond', timeZone: 'UTC', contentType: 'text',
+      text: 'Saved synthetic history', raw: 'Saved synthetic history', issues: [],
+    }] }],
+  });
+  unavailable = true;
+  const callsBeforeDisable = f.discoveries();
+  const disabled = await f.call('/api/desktop/collection', selection('native-one', false));
+  assert.equal(disabled.status, 200, JSON.stringify(disabled.value));
+  assert.equal(disabled.value.conversation.id, selected.id);
+  assert.equal(disabled.value.conversation.collected, false);
+  assert.equal(f.discoveries(), callsBeforeDisable, 'disabling must not need a working source');
+  assert.equal(f.store.search(f.store.authenticate(client.token)).items[0].text, 'Saved synthetic history');
+  assert.deepEqual(f.store.clients()[0].conversationIds, [selected.id]);
+  assert.equal(f.store.sources().length, 1);
+  assert.equal((await f.call('/api/desktop/collection', selection('native-one', false))).value.conversation.id, selected.id);
+  assert.equal((await f.call('/api/desktop/collection', selection('never-selected', false))).value.conversation, null);
+  assert.equal(f.store.adminConversations().length, 1);
+});
+
+test('source failure leaves direct selection empty and returns a fixed diagnostic code', async t => {
+  const f = await fixture(t, async () => { throw Object.assign(new Error('/private/synthetic-native-secret'), { code: 'KEY_UNAVAILABLE' }); });
+  const result = await f.call('/api/desktop/collection', selection('native-one'));
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.value, { error: 'KEY_UNAVAILABLE' });
+  assert.equal(f.store.accounts().length, 0);
+  assert.equal(f.store.sources().length, 0);
+  assert.equal(f.store.adminConversations().length, 0);
+  assert.equal((await f.call('/api/desktop/collection', selection('native-one', false))).value.conversation, null);
+  assert.equal(f.discoveries(), 1);
 });
 
 test('Host and Origin checks reject browser cross-origin operations before reader invocation', async t => {

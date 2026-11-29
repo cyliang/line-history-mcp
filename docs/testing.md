@@ -26,10 +26,12 @@ npm pack --dry-run
 | history-importer | encodings, multiline/CRLF, equal text/time, missing facts, DST uncertainty, unsupported records |
 | history-store | same-name chats, every ACL query, revoke/old cursors, page bounds, unrelated-data cursor isolation, provenance/revisions, reimport/overlap, withdrawal, late history, backup/restart |
 | history-store interruption/concurrency | SQLite write failure rollback; actual SIGKILL in a transaction; two-process collection opt-out and stale-lease races |
-| history-admin | management without login, Host/Origin, malformed paths, JSON bounds/safe errors, preview/confirm/reimport/withdraw/delete |
-| history-integration | actual SDK client → stdio child server → SQLite → ACL reply; live revoke; collector retry/stop/resume and late history |
+| history-admin | management without login, Host/Origin, direct native-ID selection, discovery without persistence, failure/offline unchecking, JSON bounds/safe errors, import lifecycle |
+| history-desktop-selection | atomic account/source/conversation selection, idempotency, same-name identities, existing history/grants, rollback and stopped sources |
+| history-desktop-catalog | transient discovery cache, concurrent reads, expiry/account changes, invalid identities and offline unchecking |
+| history-integration | actual SDK client → stdio child server → SQLite → ACL reply; live revoke; collector retry/stop/resume, late history and selection changes during a read |
 | history-cli | real CLI init/import/grant/withdraw/backup lifecycle; private status summaries; initialization without a management token |
-| history-ui | automatic state loading, import preview identity, multiline/unsupported evidence, stale preview responses and failed grant/collection writes |
+| history-ui | automatic state and native-list loading, checkbox identity/error recovery, import preview identity, multiline/unsupported evidence and stale responses |
 
 The store suite also checks concurrent confirm/withdraw/reimport/binding,
 atomic batch deletion failure, scoped health/coverage pagination and explicit
@@ -40,7 +42,9 @@ Pagination checks cover unknown-time and equal-time boundaries, heartbeat
 continuation, substantive-change invalidation and SQLite query plans using the
 existing conversation/time index rather than sorting all of a conversation.
 The UI suite uses synthetic state and a DOM test harness. It checks direct
-entry without a credential prompt and the import/collection controls; it does
+entry without a credential prompt, automatic native-list discovery and direct
+collection checkboxes without automatic selection. It also checks the
+import/collection controls; it does
 not establish browser rendering or real Desktop compatibility. Browser and
 real-data acceptance remain separate from these tests.
 

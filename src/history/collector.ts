@@ -26,7 +26,7 @@ export class Collector {
         if (!lease) continue;
         try {
           const snapshot = await this.reader.read(selected.map(c => c.nativeChatId!));
-          this.store.applySnapshot(source.id, snapshot, lease);
+          this.store.applySnapshot(source.id, snapshot, lease, selected.map(c => c.nativeChatId!));
         } catch (error) {
           const code = errorCode(error);
           this.store.recordSourceFailure(source.id, code, TERMINAL.has(code), lease);

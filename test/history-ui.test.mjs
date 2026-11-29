@@ -30,6 +30,7 @@ function page(customFetch) {
     return elements.get(id);
   };
   const data = { accounts: [], conversations: [], coverage: [], clients: [], sources: [], batches: [] };
+  const catalog = { accountId: 'native-account', version: 'synthetic/1', conversations: [] };
   const requests = [];
   const context = createContext({
     document: { getElementById: get, createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }), querySelectorAll: () => [] },
@@ -40,7 +41,7 @@ function page(customFetch) {
     fetch: async (path, options) => {
       requests.push({ path, options });
       const response = await customFetch?.(path, options);
-      return { ok: response?.ok ?? true, json: async () => response?.value ?? data };
+      return { ok: response?.ok ?? true, json: async () => response?.value ?? (path === '/api/desktop/discover' ? catalog : data) };
     },
     __state: data,
   });
@@ -48,7 +49,7 @@ function page(customFetch) {
   runInContext('state = __state', context);
   const call = (name, ...args) => { context.__args = args; return runInContext(`${name}(...__args)`, context); };
   const ready = new Promise(resolve => setImmediate(resolve));
-  return { get, data, requests, context, call, ready };
+  return { get, data, catalog, requests, context, call, ready };
 }
 
 test('the local management page opens and loads state without an administrator login', async () => {
@@ -56,14 +57,142 @@ test('the local management page opens and loads state without an administrator l
   await p.ready;
   assert.match(HTML, /<div id="workspace">/);
   assert.doesNotMatch(HTML, /id="(?:login|loginForm|logout|token)"|admin\.token/);
-  assert.deepEqual(p.requests.map(request => request.path), ['/api/state']);
+  assert.deepEqual(p.requests.map(request => request.path), ['/api/state', '/api/desktop/discover', '/api/state']);
+  assert.equal(p.requests.some(request => request.path.endsWith('/collection') || request.path === '/api/sync'), false);
+  assert.ok(HTML.indexOf('<section id="conversations">') < HTML.indexOf('<section id="imports">'));
+  assert.match(HTML, /<details id="advancedSetup"/);
   assert.equal(Object.hasOwn(p.requests[0].options.headers, 'Authorization'), false);
-  assert.match(p.get('conversationList').textContent, /先建立帳號分類與對話/);
+  assert.match(p.get('conversationList').textContent, /直接在上方 LINE 清單勾選/);
+  assert.match(p.get('nativeConversationList').textContent, /尚未提供任何對話/);
   assert.match(p.get('clients').textContent, /建立 client 後/);
   // Mutations keep their JSON request format without adding a management token.
   await p.call('api', 'accounts', { label: 'Synthetic Account' });
-  assert.equal(p.requests[1].options.headers['Content-Type'], 'application/json');
-  assert.equal(Object.hasOwn(p.requests[1].options.headers, 'Authorization'), false);
+  assert.equal(p.requests.at(-1).options.headers['Content-Type'], 'application/json');
+  assert.equal(Object.hasOwn(p.requests.at(-1).options.headers, 'Authorization'), false);
+});
+
+const nativeCatalog = () => ({ accountId: 'native-account', version: 'synthetic/1', conversations: [
+  { nativeChatId: 'native-first', name: 'Same Name', conversationId: null, collected: false },
+  { nativeChatId: 'native-second', name: 'Same Name', conversationId: null, collected: false },
+] });
+const checks = p => descendants(p.get('nativeConversationList')).filter(e => e.tag === 'input');
+const savedChat = (nativeChatId, enabled) => ({ id: 'saved-' + nativeChatId, accountId: 'saved-account', name: 'Same Name', nativeChatId, collected: enabled });
+
+test('native chats load directly and same-name selection uses stable IDs without manual setup or another discovery', async () => {
+  let p;
+  p = page((path, options) => {
+    if (path === '/api/desktop/discover') return { value: nativeCatalog() };
+    if (path === '/api/desktop/collection') {
+      const request = JSON.parse(options.body), conversation = savedChat(request.nativeChatId, request.enabled);
+      p.data.accounts.push({ id: 'saved-account', nativeId: request.nativeAccountId, label: 'My LINE' });
+      p.data.conversations.push(conversation);
+      return { value: { conversation } };
+    }
+  });
+  await p.ready;
+  assert.equal(checks(p).length, 2);
+  assert.ok(checks(p).every(check => check.checked === false));
+  assert.match(p.get('nativeConversationList').textContent, /native-first/);
+  assert.match(p.get('nativeConversationList').textContent, /native-second/);
+  const selected = checks(p)[1]; selected.checked = true;
+  await selected.onchange();
+  const writes = p.requests.filter(request => request.path === '/api/desktop/collection');
+  assert.deepEqual(JSON.parse(writes[0].options.body), { nativeAccountId: 'native-account', nativeChatId: 'native-second', enabled: true });
+  assert.deepEqual(checks(p).map(check => check.checked), [false, true]);
+  assert.equal(p.requests.filter(request => request.path === '/api/desktop/discover').length, 1);
+  assert.equal(p.requests.some(request => ['/api/accounts', '/api/conversations', '/api/desktop/connect', '/api/sync'].includes(request.path)), false);
+});
+
+test('a rejected native checkbox write restores the original selection', async () => {
+  const p = page(path => path === '/api/desktop/discover' ? { value: nativeCatalog() }
+    : path === '/api/desktop/collection' ? { ok: false, value: { error: 'ACCOUNT_CHANGED' } } : undefined);
+  await p.ready;
+  const check = checks(p)[0]; check.checked = true;
+  await check.onchange();
+  assert.equal(check.checked, false);
+  assert.ok(checks(p).every(value => value.checked === false && !value.disabled));
+  assert.match(p.get('notice').textContent, /本機 LINE 帳號與綁定帳號不同/);
+});
+
+test('refreshing the native list reloads selections changed by another page', async () => {
+  const external = { accounts: [], conversations: [], coverage: [], clients: [], sources: [], batches: [] };
+  const p = page(path => path === '/api/desktop/discover' ? { value: nativeCatalog() }
+    : path === '/api/state' ? { value: structuredClone(external) } : undefined);
+  await p.ready;
+  assert.deepEqual(checks(p).map(check => check.checked), [false, false]);
+  external.accounts.push({ id: 'saved-account', nativeId: 'native-account', label: 'My LINE' });
+  external.conversations.push(savedChat('native-second', true));
+  await p.get('discover').onclick();
+  assert.deepEqual(checks(p).map(check => check.checked), [false, true]);
+  external.conversations[0].collected = false;
+  await p.get('discover').onclick();
+  assert.deepEqual(checks(p).map(check => check.checked), [false, false]);
+  assert.equal(p.requests.filter(request => request.path === '/api/desktop/discover').length, 3);
+  assert.equal(p.requests.some(request => request.path.endsWith('/collection')), false);
+});
+
+test('selection identities cannot collide when their component IDs contain separators', async () => {
+  const p = page(); await p.ready;
+  assert.notEqual(p.call('selectionKey', 'native:account', 'chat'), p.call('selectionKey', 'native', 'account:chat'));
+});
+
+test('a saved native selection stays selected if its following state refresh fails', async () => {
+  let saved = false;
+  const p = page((path, options) => {
+    if (path === '/api/desktop/discover') return { value: nativeCatalog() };
+    if (path === '/api/desktop/collection') {
+      saved = true; const request = JSON.parse(options.body);
+      return { value: { conversation: savedChat(request.nativeChatId, request.enabled) } };
+    }
+    if (path === '/api/state' && saved) return { ok: false, value: { error: 'OPERATION_FAILED' } };
+  });
+  await p.ready;
+  const check = checks(p)[0]; check.checked = true;
+  await check.onchange();
+  assert.equal(checks(p)[0].checked, true);
+  assert.match(p.get('notice').textContent, /同步選擇已儲存/);
+  assert.equal(p.requests.filter(request => request.path === '/api/desktop/discover').length, 1);
+});
+
+test('concurrent native selections ignore an older state response', async () => {
+  let p, writes = 0, releaseOlderState;
+  const olderState = new Promise(resolve => { releaseOlderState = resolve; });
+  p = page((path, options) => {
+    if (path === '/api/desktop/discover') return { value: nativeCatalog() };
+    if (path === '/api/desktop/collection') {
+      writes++; const request = JSON.parse(options.body), conversation = savedChat(request.nativeChatId, request.enabled);
+      if (!p.data.accounts.length) p.data.accounts.push({ id: 'saved-account', nativeId: request.nativeAccountId });
+      p.data.conversations.push(conversation);
+      return { value: { conversation } };
+    }
+    if (path === '/api/state' && writes === 1) return olderState;
+  });
+  await p.ready;
+  const [first, second] = checks(p);
+  first.checked = true; const firstWrite = first.onchange();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(first.disabled, true);
+  const stale = structuredClone(p.data);
+  second.checked = true; await second.onchange();
+  releaseOlderState({ value: stale }); await firstWrite;
+  assert.deepEqual(checks(p).map(check => check.checked), [true, true]);
+  assert.ok(checks(p).every(check => !check.disabled));
+});
+
+test('discovery errors leave text import and saved conversation controls available for stopping collection', async () => {
+  const p = page(path => path === '/api/desktop/discover' ? { ok: false, value: { error: 'SOURCE_ACCESS_DENIED' } } : undefined);
+  p.data.accounts.push({ id: 'old-account', nativeId: 'another-native-account' });
+  p.data.conversations.push({ id: 'old-conversation', accountId: 'old-account', name: 'Saved History', nativeChatId: 'old-native-chat', collected: true });
+  await p.ready;
+  assert.match(p.get('desktopStatus').textContent, /macOS 拒絕讀取 LINE 資料/);
+  assert.equal(p.get('discover').disabled, false);
+  assert.equal(checks(p).length, 0);
+  assert.ok(p.get('importForm').listeners.has('submit'));
+  const saved = descendants(p.get('conversationList')).find(e => e.tag === 'input');
+  assert.equal(saved.checked, true);
+  saved.checked = false; await saved.onchange();
+  const request = p.requests.find(request => request.path === '/api/conversations/old-conversation/collection');
+  assert.deepEqual(JSON.parse(request.options.body), { enabled: false });
 });
 
 test('preview identifies its stable target and exposes unsupported/truncated evidence', async () => {

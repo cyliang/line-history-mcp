@@ -37,6 +37,14 @@ The full snapshot and key stay transient inside the trusted reader. Only
 explicitly selected conversations are persisted. Discovery exposes names to
 the administrator, never to ordinary clients.
 
+The management page loads that discovery list on entry. A checkbox mutation
+uses server-observed native IDs and atomically creates or reuses its account,
+source and conversation before enabling collection. The catalog is only cached
+briefly in memory; merely listing chats never inserts them into the store.
+Disabling collection retains history and grants and does not require a working
+Desktop reader. Manual creation/linking is reserved for text-only history and
+other explicit advanced operations.
+
 ## Storage and identity
 
 Accounts and conversations have service-owned stable IDs; optional native IDs
@@ -101,6 +109,7 @@ listener, raw state, helper, keychain or host shell access. See SECURITY.md.
 Synthetic tests cover parser multiline/DST/unsupported records, same-name
 conversations, repeated equal messages, reimport/overlap, batch withdrawal,
 late history/revisions, interrupted commits, source failure, pagination,
-cross-client queries/revocation and local management request boundaries. Real LINE key
+cross-client queries/revocation, direct stable-ID selection and local management
+request boundaries. Real LINE key
 capture, data reads, session changes and macOS permission feasibility require
 separate informed authorization and are not implied by synthetic checks.

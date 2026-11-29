@@ -17,6 +17,7 @@ authorized validation. Do not treat synthetic tests as production acceptance.
   message/sender IDs, revisions, batches and time uncertainty.
 - Provides loopback administration without a login for text preview, confirmation,
   idempotent reimport, batch withdrawal, collection, grants and source health.
+  The page loads the local LINE conversation list; check the chats to collect.
 - Reconciles the whole selected local history in a background program, catching
   late old records and revisions; commits observations/checkpoint atomically.
 - Authenticates each stdio MCP client independently. Every query, count, context
@@ -25,7 +26,7 @@ authorized validation. Do not treat synthetic tests as production acceptance.
 No screen automation, OCR, chat selection, message/file sending, downloading,
 UI backfill or direct LINE iCloud-backup parsing is part of the product.
 
-## Start with text imports
+## Quick start
 
 Node 22.13+ and npm; no LINE/Python permissions needed for text-only use:
 
@@ -39,8 +40,19 @@ node dist/history/index.js serve
 Open `http://127.0.0.1:3210` to use the management page directly. It trusts local
 users and applications that can reach the listener; MCP clients still need
 their own credentials and conversation grants. Exact Host/Origin checks remain,
-and no remote management endpoint is provided. Create an account/conversation,
-choose a `.txt` and time zone, inspect its preview, then confirm.
+and no remote management endpoint is provided.
+
+With the Desktop source configured, the page automatically loads the local LINE
+conversation list. Check **continuous collection** on the desired chats. The
+account, source and selected conversation are created or reused automatically
+using stable native IDs; no manual account creation or binding is required.
+Listing does not persist unselected conversations. Unchecking stops collection
+and retains saved history and grants.
+
+For text imports, choose an already saved conversation, a `.txt` and time zone,
+inspect its preview, then confirm. If a conversation exists only in phone
+history, the advanced controls still let you create a text-history account and
+conversation. Text import remains usable when Desktop discovery is unavailable.
 
 The synthetic-validated parser supports UTF-8 or BOM UTF-16LE, `YYYY/MM/DD` or
 `YYYY.MM.DD` headers and `HH:mm<TAB>sender<TAB>text` with multiline continuations.

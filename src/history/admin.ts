@@ -7,6 +7,7 @@ import type { Collector } from './collector.js';
 import { parseExport, PARSER_VERSION } from './importer.js';
 import { errorCode } from './config.js';
 import { HTML, CSS, JS } from './ui.js';
+import { DesktopCatalog } from './desktop-catalog.js';
 
 const short = z.string().min(1).max(200);
 const requestLimit = 16 * 1024 * 1024;
@@ -34,6 +35,7 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 }
 
 export function createAdminServer(store: HistoryStore, reader: Pick<DesktopReader, 'discover'>, collector: Pick<Collector, 'tick'>) {
+  const catalog = new DesktopCatalog(store, reader);
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -98,7 +100,11 @@ export function createAdminServer(store: HistoryStore, reader: Pick<DesktopReade
         const parsed = parseExport(bytes, a.timeZone);
         result = store.previewImport(a.conversationId, { bytes, fileName: a.fileName.replace(/^.*[\\/]/, ''), hash: createHash('sha256').update(bytes).digest('hex'), parserVersion: PARSER_VERSION, timeZone: a.timeZone, messages: parsed.messages, issues: parsed.issues });
       } else if (path === '/api/desktop/discover') {
-        z.object({}).strict().parse(data); result = await reader.discover();
+        z.object({}).strict().parse(data); result = await catalog.list();
+      } else if (path === '/api/desktop/collection') {
+        const nativeId = z.string().min(1).max(256);
+        const a = z.object({ nativeAccountId: nativeId, nativeChatId: nativeId, enabled: z.boolean() }).strict().parse(data);
+        result = { conversation: await catalog.setCollection(a.nativeAccountId, a.nativeChatId, a.enabled) };
       } else if (path === '/api/desktop/connect') {
         const a = z.object({ accountId: short, nativeAccountId: short }).strict().parse(data);
         store.bindAccount(a.accountId, a.nativeAccountId); result = store.configureSource(a.accountId, a.nativeAccountId);

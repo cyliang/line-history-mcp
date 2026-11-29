@@ -40,10 +40,36 @@ conversation/account labels, import filenames and message samples. Detailed
 history and import previews are available only through explicit query/preview
 operations and the local management page.
 
+## Choose conversations to collect
+
+After configuring the [Desktop source prerequisites](#optional-line-desktop-source),
+open the management page. Its first section automatically loads the local LINE
+conversation list and shows each conversation's **continuous collection** checkbox.
+Check the conversations you want to preserve. The service creates or reuses
+the account, source and selected conversation in one transaction, using the
+native account and conversation IDs returned by the trusted reader. No account,
+history-conversation or binding forms are needed for this workflow.
+
+Discovery only displays the catalog; it does not create stored conversations
+or ingest messages. Unselected catalog entries stay out of the application DB.
+Checking a conversation enables the next collector pass; use **sync selected
+conversations now** for an immediate pass. Unchecking stops future ingestion
+and preserves existing history and client grants. A stopped source is not
+implicitly resumed by checking a conversation; inspect its error and explicitly
+resume it after resolving the cause.
+
+The management process briefly caches discovery in memory so checkbox changes
+do not each copy the LINE database. Enabling uses the server-observed account,
+chat ID and name; client-submitted names cannot establish identity. Same-name
+chats remain separate. Unchecking saved conversations remains possible when
+the source is unavailable. Existing text-only history is not linked merely
+because its display name matches; explicit linking remains an advanced action.
+
 ## Text-first workflow
 
-1. Create an account label and a history conversation in the management page.
-   This works even if LINE Desktop has never seen the conversation.
+1. Select an existing saved conversation, or use the advanced controls to create
+   an account label and a history-only conversation. This works even if LINE
+   Desktop has never seen the conversation and does not require Desktop discovery.
 2. Choose a `.txt`, its conversation and the time zone in which the export's
    local times were recorded. A file may arrive via iCloud Drive; that is just
    file transfer, not LINE iCloud-backup parsing.
@@ -115,11 +141,14 @@ An existing valid key can be reused; no key is exposed to MCP or written into
 the application DB. `LINE_DB_KEY` remains an upstream trusted-process override;
 prefer Keychain. Never include it in client tool arguments or logs.
 
-In the management page choose **read local conversations**. This invokes LINE
-Reader and may prompt for macOS permission. Inspect the observed native account
-ID, explicitly bind the intended account and conversation, then enable
-continuous collection. Names never establish identity or merge conversations.
-Separate same-name conversations retain different stable IDs and grants.
+Opening the management page automatically invokes LINE Reader to load the local
+conversation list and may prompt for macOS permission. Select **continuous
+collection** beside the intended conversations; account/source/conversation
+setup is automatic. Retry or refresh the list when the source becomes available.
+Names never establish identity or merge conversations. Separate same-name
+conversations retain different stable IDs and grants. If you need to attach an
+existing phone-only history conversation, use the explicit advanced linking
+controls rather than creating a relationship from its name.
 
 All selected chats are read once per collector pass from one verified snapshot.
 The `unique-nonhidden-edb-v2` selection policy accepts exactly one regular,
