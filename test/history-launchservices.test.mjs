@@ -61,6 +61,15 @@ os._exit(0)
     process.env.LINE_READER_TEST_KEY = key;
     process.env.LINE_HISTORY_PYTHON = python;
     const reader = new DesktopReader(15_000);
+    process.env.LINE_READER_TEST_KEY = '';
+    const metadata = await reader.inspectSource();
+    assert.equal(metadata.scope, 'line-desktop-db-directory');
+    assert.equal(metadata.extensionCounts.edb, 1);
+    assert.equal(metadata.strictMainCandidateCount, 1);
+    assert.equal(metadata.fileContentsRead, false);
+    assert.equal(metadata.keyRequested, false);
+    assert.equal(JSON.stringify(metadata).includes('qwbsynthetic'), false);
+    process.env.LINE_READER_TEST_KEY = key;
     const discovery = await reader.discover();
     assert.equal(discovery.accountId, 'uSyntheticAccount');
     assert.deepEqual(discovery.conversations.map(c => c.nativeChatId).sort(), ['cSelected', 'cUnselected']);

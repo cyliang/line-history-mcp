@@ -17,6 +17,12 @@ test('CLI initialization, text import, grants, private diagnostics and backup wo
     const missing = call('mcp');
     assert.notEqual(missing.status, 0); assert.match(missing.stderr, /CLIENT_CREDENTIAL_REQUIRED/);
     assert.equal(existsSync(home), false, 'MCP never initializes new administrative state');
+    const diagnostic = spawnSync(process.execPath, [entry, 'source-inspect'], { env: { ...env, LINE_HISTORY_PYTHON: join(folder, 'missing-python') }, encoding: 'utf8', timeout: 10_000 });
+    assert.notEqual(diagnostic.status, 0); assert.match(diagnostic.stderr, /READER_UNAVAILABLE/);
+    assert.equal(existsSync(home), false, 'metadata setup diagnostics do not initialize state or require administrative credentials');
+    const diagnosticPath = call('source-inspect', '/private/arbitrary-path');
+    assert.notEqual(diagnosticPath.status, 0); assert.match(diagnosticPath.stderr, /INVALID_ARGUMENTS/);
+    assert.equal(existsSync(home), false);
     assert.equal(call('init').status, 0);
     const tokenPath = join(home, 'admin.token'), token = readFileSync(tokenPath, 'utf8');
     assert.equal(statSync(home).mode & 0o777, 0o700);

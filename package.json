@@ -20,7 +20,7 @@
     "prepack": "npm run build",
     "dev": "tsx src/history/index.ts",
     "test": "npm run build && node --test test/history-*.test.mjs",
-    "test:snapshot": "node test/verified-snapshot.test.mjs",
+    "test:snapshot": "node test/verified-snapshot.test.mjs && node test/reader-inspect.test.mjs",
     "test:reader": ".venv/bin/python test/reader-launch.test.py && .venv/bin/python test/history-reader.test.py",
     "test:launchservices": "npm run build && LINE_HISTORY_TEST_LAUNCHSERVICES=1 node --test test/history-launchservices.test.mjs",
     "test:package": "npm run build && node test/package-install.test.mjs",

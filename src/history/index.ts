@@ -15,6 +15,7 @@ Usage: line-history <command>
   init                         Initialize private local storage and admin credential
   serve [port]                 Loopback management UI + background collector (default 3210)
   sync                         Reconcile selected conversations once
+  source-inspect               Report fixed source-directory metadata counts (no keys/contents)
   mcp                          Credential-bound, query-only MCP stdio
   account-create <label>       Create a text-history account
   conversation-create <accountId> <name>
@@ -34,6 +35,13 @@ async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help' || command === 'help') { process.stdout.write(help); return; }
   const directory = stateDirectory();
+  // Trusted local setup diagnostic. It never initializes application state,
+  // requests a key, collects messages, or accepts a host path.
+  if (command === 'source-inspect') {
+    if (args.length) throw new Error('INVALID_ARGUMENTS');
+    process.stdout.write(JSON.stringify(await new DesktopReader().inspectSource(), null, 2) + '\n');
+    return;
+  }
   if (command === 'init') {
     const config = initialize(directory);
     const store = new HistoryStore(config.dbPath); store.close();

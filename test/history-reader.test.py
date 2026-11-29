@@ -126,6 +126,61 @@ class ExtractionTests(unittest.TestCase):
             self.assertIn("MISSING_OR_INVALID_TIMESTAMP", message["issues"])
 
 
+class MetadataInspectionTests(unittest.TestCase):
+    def test_counts_exclude_private_names_and_never_request_keys_or_snapshots(self):
+        folders = []
+        def inspect(args, folder):
+            self.assertEqual(args, ["inspect-db"])
+            self.assertFalse((Path(folder) / "key.fifo").exists())
+            self.assertFalse((Path(folder) / "m.edb").exists())
+            folders.append(Path(folder))
+            return {"scope": "line-desktop-db-directory", "truncated": False, "entries": [
+                {"name": "qwbsynthetic.edb", "type": "file", "bytes": 20},
+                {"name": "qwb_backup_PRIVATE_ACCOUNT.edb", "type": "file", "bytes": 30},
+                {"name": "PRIVATE_ACCOUNT.edb-wal", "type": "file", "bytes": 40},
+                {"name": "PRIVATE_ACCOUNT.db", "type": "file", "bytes": 50},
+                {"name": "PRIVATE_SUBDIRECTORY", "type": "directory"},
+                {"name": "qwbsymlink.edb", "type": "symlink"},
+                {"name": "PRIVATE_FIFO", "type": "other"},
+            ]}
+        with patch.object(upstream, "run_helper", inspect), patch.dict(os.environ, {"LINE_DB_KEY": "PRIVATE_KEY_NOT_USED"}):
+            result = reader.inspect_source(upstream)
+        self.assertEqual(result["entriesReturned"], 7)
+        self.assertEqual(result["fileCount"], 4)
+        self.assertEqual(result["directoryCount"], 1)
+        self.assertEqual(result["symlinkCount"], 1)
+        self.assertEqual(result["otherEntryCount"], 1)
+        self.assertEqual(result["extensionCounts"]["edb"], 2)
+        self.assertEqual(result["extensionCounts"]["wal"], 1)
+        self.assertEqual(result["extensionCounts"]["db"], 1)
+        self.assertEqual(result["strictMainCandidateCount"], 1)
+        self.assertFalse(result["fileContentsRead"])
+        self.assertFalse(result["keyRequested"])
+        self.assertNotIn("PRIVATE_", json.dumps(result))
+        self.assertTrue(all(not folder.exists() for folder in folders))
+
+    def test_invalid_metadata_fails_closed_and_truncation_remains_explicit(self):
+        valid = {"scope": "line-desktop-db-directory", "truncated": True, "entries": []}
+        with patch.object(upstream, "run_helper", return_value=valid):
+            self.assertTrue(reader.inspect_source(upstream)["listingTruncated"])
+        invalid = [dict(valid, scope="wrong"), dict(valid, entries=[{"name": "../private", "type": "file"}]),
+                   dict(valid, entries=[{"name": "test", "type": []}]), dict(valid, entries=[{"name": "test", "type": "file"}] * 257)]
+        for result in invalid:
+            with patch.object(upstream, "run_helper", return_value=result):
+                with self.assertRaisesRegex(reader.ReaderError, "INVALID_SOURCE_INSPECTION"):
+                    reader.inspect_source(upstream)
+
+    def test_old_helper_reports_upgrade_and_cleans_private_metadata_folder(self):
+        folders = []
+        def old_helper(args, folder):
+            folders.append(Path(folder))
+            raise SystemExit(json.dumps({"error": "LINE Reader: unknown command or arguments: inspect-db"}))
+        with patch.object(upstream, "run_helper", old_helper):
+            with self.assertRaisesRegex(reader.ReaderError, "HELPER_UPGRADE_REQUIRED"):
+                reader.inspect_source(upstream)
+        self.assertTrue(all(not folder.exists() for folder in folders))
+
+
 @unittest.skipUnless(sys.platform == "darwin", "native helper is macOS-only")
 class NativeSnapshotTests(unittest.TestCase):
     @classmethod

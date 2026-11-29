@@ -150,6 +150,18 @@ not prove cloud/login state. The reader never compensates by choosing the
 largest file or guessing a different account's database. A helper launch failure
 also stops the source; a bounded helper timeout can retry.
 
+For a trusted local setup diagnosis, `node dist/history/index.js source-inspect`
+reports only entry counts and file-extension categories from the configured DB
+directory. It accepts no source path, requests no key, opens no DB/file
+contents, follows no entry symlink and does not recurse. The native inspection
+is bounded to 256 returned entries; truncation is explicit. Private basenames
+exist only in the helper's private transient result, then the Python adapter
+reduces them to counts before returning. This command does not initialize the
+application store or expose a new MCP tool, and cannot establish schema/key
+compatibility or locate data outside the configured directory. An older
+installed helper reports `HELPER_UPGRADE_REQUIRED`; update it deliberately and
+recheck macOS permissions if its code signature changes.
+
 **Known feasibility boundary:** a retained readable DB/profile cannot prove
 that LINE is currently logged in. Detectable missing/changed profiles stop;
 logout that leaves identical local evidence, cloud sync progress and remote

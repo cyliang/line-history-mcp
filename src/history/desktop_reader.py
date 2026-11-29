@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """LINE History DB-only adapter. The upstream reader owns helper/key/decryption.
 
-Only verified-snapshot is accepted. All extraction happens in one read
+Only verified-snapshot is accepted for history extraction. Extraction happens in one read
 transaction after an integrity and required-schema check. No LINE UI, attachment
 paths, media keys, or full-account snapshot crosses this process boundary.
+The separate inspect command returns anonymized directory metadata counts only.
 """
 import argparse
 import datetime
@@ -155,6 +156,65 @@ def cleanup_orphan_snapshots():
             pass
 
 
+def run_reader_helper(upstream, command, folder, extra=None):
+    """Share bounded upstream launch/error handling without private error text."""
+    try:
+        return upstream.run_helper([command, *(extra or [])], folder)
+    except SystemExit as exc:
+        try:
+            failure = json.loads(str(exc))
+        except ValueError:
+            failure = {}
+        fixed_codes = {"HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT", "SOURCE_DIRECTORY_MISSING",
+                       "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING", "SOURCE_AMBIGUOUS", "SNAPSHOT_BUSY"}
+        helper_code = failure.get("code") if isinstance(failure, dict) else None
+        helper_error = failure.get("error") if isinstance(failure, dict) else None
+        if isinstance(helper_code, str) and helper_code in fixed_codes:
+            raise ReaderError(helper_code) from None
+        if isinstance(helper_error, str) and helper_error.removeprefix("LINE Reader: ") in fixed_codes:
+            raise ReaderError(helper_error.removeprefix("LINE Reader: ")) from None
+        if helper_error in (f"LINE Reader: unknown command or arguments: {command}",
+                            f"unknown command or arguments: {command}"):
+            raise ReaderError("HELPER_UPGRADE_REQUIRED") from None
+        raise ReaderError("SOURCE_UNAVAILABLE") from None
+
+
+def inspect_source(upstream):
+    """No key request, DB open, file copy, or private filename in the result."""
+    cleanup_orphan_snapshots()
+    with tempfile.TemporaryDirectory(prefix=f"line-history-reader-{os.getpid()}-") as folder:
+        os.chmod(folder, 0o700)
+        result = run_reader_helper(upstream, "inspect-db", folder)
+        entries = result.get("entries")
+        if result.get("scope") != "line-desktop-db-directory" or not isinstance(entries, list) or len(entries) > 256 or not isinstance(result.get("truncated"), bool):
+            raise ReaderError("INVALID_SOURCE_INSPECTION")
+        types = {"file": 0, "directory": 0, "symlink": 0, "other": 0}
+        extensions = {"edb": 0, "db": 0, "sqlite": 0, "sqlite3": 0, "wal": 0, "shm": 0, "other": 0}
+        eligible = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ReaderError("INVALID_SOURCE_INSPECTION")
+            name, kind = entry.get("name"), entry.get("type")
+            if not isinstance(name, str) or not name or "/" in name or "\0" in name or name in (".", "..") or not isinstance(kind, str) or kind not in types:
+                raise ReaderError("INVALID_SOURCE_INSPECTION")
+            types[kind] += 1
+            if kind != "file":
+                continue
+            suffix = "wal" if name.endswith("-wal") else "shm" if name.endswith("-shm") else Path(name).suffix.lower().lstrip(".")
+            extensions[suffix if suffix in extensions else "other"] += 1
+            if name.startswith("qwb") and name.endswith(".edb") and len(name) > 7 and "_" not in name:
+                eligible += 1
+        return {"scope": "line-desktop-db-directory",
+                "inspectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
+                "entriesReturned": len(entries), "fileCount": types["file"],
+                "directoryCount": types["directory"], "symlinkCount": types["symlink"], "otherEntryCount": types["other"],
+                "extensionCounts": extensions, "strictMainCandidateCount": eligible,
+                "listingTruncated": result["truncated"], "fileContentsRead": False, "keyRequested": False,
+                "knownMissing": ["Only the configured DB directory was inspected; other locations are unknown.",
+                                 "Metadata does not establish database schema, key validity, login or history completeness.",
+                                 "Counts describe returned directory entries and may be incomplete if truncated."]}
+
+
 def read_verified(upstream, chat_ids):
     cleanup_orphan_snapshots()
     with tempfile.TemporaryDirectory(prefix=f"line-history-reader-{os.getpid()}-") as folder:
@@ -167,28 +227,7 @@ def read_verified(upstream, chat_ids):
             os.mkfifo(fifo, 0o600)
             fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
         try:
-            try:
-                result = upstream.run_helper(["verified-snapshot"] + (["--key-fifo", fifo] if fifo else []), folder)
-            except SystemExit as exc:
-                try:
-                    failure = json.loads(str(exc))
-                except ValueError:
-                    failure = {}
-                fixed_codes = {"HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT", "SOURCE_DIRECTORY_MISSING",
-                               "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING", "SOURCE_AMBIGUOUS", "SNAPSHOT_BUSY"}
-                helper_code = failure.get("code") if isinstance(failure, dict) else None
-                helper_error = failure.get("error") if isinstance(failure, dict) else None
-                if isinstance(helper_code, str) and helper_code in fixed_codes:
-                    raise ReaderError(helper_code) from None
-                # Upstream run_helper wraps the helper's error with this exact
-                # prefix. Match only known categories, never paths/names or
-                # arbitrary fragments from a native error diagnostic.
-                if isinstance(helper_error, str) and helper_error.removeprefix("LINE Reader: ") in fixed_codes:
-                    raise ReaderError(helper_error.removeprefix("LINE Reader: ")) from None
-                if helper_error in ("LINE Reader: unknown command or arguments: verified-snapshot",
-                                    "unknown command or arguments: verified-snapshot"):
-                    raise ReaderError("HELPER_UPGRADE_REQUIRED") from None
-                raise ReaderError("SOURCE_UNAVAILABLE") from None
+            result = run_reader_helper(upstream, "verified-snapshot", folder, ["--key-fifo", fifo] if fifo else [])
             if result.get("snapshotConsistency") != "quiet-window-v1":
                 raise ReaderError("SNAPSHOT_UNVERIFIED")
             if fd is not None:
@@ -224,15 +263,19 @@ def read_verified(upstream, chat_ids):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=("discover", "read"))
+    ap.add_argument("command", choices=("discover", "read", "inspect"))
     args = ap.parse_args()
     # Ensure timeout/normal termination runs TemporaryDirectory cleanup too.
     def terminate(_signum, _frame):
         raise SystemExit(143)
     signal.signal(signal.SIGTERM, terminate)
     try:
-        chat_ids = None if args.command == "discover" else json.load(sys.stdin)
-        result = read_verified(load_upstream(), chat_ids)
+        upstream = load_upstream()
+        if args.command == "inspect":
+            result = inspect_source(upstream)
+        else:
+            chat_ids = None if args.command == "discover" else json.load(sys.stdin)
+            result = read_verified(upstream, chat_ids)
         print(json.dumps(result, ensure_ascii=False))
     except ReaderError as exc:
         print(json.dumps({"error": exc.code, "code": exc.code}))

@@ -12,6 +12,21 @@ export interface DesktopDiscovery {
   version: string;
   conversations: { nativeChatId: string; name: string | null }[];
 }
+export interface SourceInspection {
+  scope: "line-desktop-db-directory";
+  inspectedAt: string;
+  entriesReturned: number;
+  fileCount: number;
+  directoryCount: number;
+  symlinkCount: number;
+  otherEntryCount: number;
+  extensionCounts: Record<string, number>;
+  strictMainCandidateCount: number;
+  listingTruncated: boolean;
+  fileContentsRead: false;
+  keyRequested: false;
+  knownMissing: string[];
+}
 export class DesktopReaderError extends Error {
   constructor(public readonly code: string) { super(code); this.name = "DesktopReaderError"; }
 }
@@ -21,7 +36,7 @@ export class DesktopReader {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 240_000) throw new DesktopReaderError("INVALID_READER_TIMEOUT");
   }
 
-  private async run<T>(command: "discover" | "read", ids: string[] = []): Promise<T> {
+  private async run<T>(command: "discover" | "read" | "inspect", ids: string[] = []): Promise<T> {
     const candidate = join(here, "../../.venv/bin/python3");
     const python = process.env.LINE_HISTORY_PYTHON ?? (existsSync(candidate) ? candidate : "python3");
     return new Promise<T>((resolve, reject) => {
@@ -60,5 +75,6 @@ export class DesktopReader {
   }
 
   discover(): Promise<DesktopDiscovery> { return this.run("discover"); }
+  inspectSource(): Promise<SourceInspection> { return this.run("inspect"); }
   read(nativeChatIds: string[]): Promise<DesktopSnapshot> { return this.run("read", nativeChatIds); }
 }

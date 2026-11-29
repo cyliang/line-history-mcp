@@ -46,7 +46,9 @@ real Desktop source.
 `test:snapshot` tests only the reusable native helper, compiling a temporary
 test build with fake home/key support. It verifies real synthetic DB/WAL byte
 consistency, query/integrity, ambiguity and concurrent-WAL fail-closed behavior
-without invoking LaunchServices or Keychain.
+without invoking LaunchServices or Keychain. It also verifies bounded directory
+metadata inspection: no recursion/file-content access (including mode000 files),
+symlink avoidance, rejection of key/path arguments and fixed access diagnostics.
 
 `test:reader` uses `.venv/bin/python` and the pinned APSW cipher dependency.
 It tests selected-only extraction from a real synthetic AES128CBC encrypted
@@ -58,7 +60,9 @@ success for that path. CI installs the dependency and tests it on macOS.
 `test:launchservices` is an explicit opt-in synthetic test. It exercises the
 complete TypeScript → Python → upstream LaunchServices `open` → temporary test
 helper → FIFO synthetic key → AES encrypted DB/WAL path, checking discovery,
-selected-only multiline extraction, missing key and missing chat. It never
+selected-only multiline extraction, missing key and missing chat. It checks
+keyless directory metadata through the same chain and confirms private
+filenames are reduced to counts. It never
 uses the production helper, real home data or Keychain. Without its environment
 flag the test reports a skip in the ordinary Node suite.
 
