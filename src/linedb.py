@@ -32,6 +32,16 @@ except Exception as e:  # pragma: no cover
 HELPER_APP = os.environ.get("LINE_READER_APP") or os.path.expanduser("~/Applications/LINE Reader.app")
 
 
+def launch_diagnostic(launched):
+    """Keep only known macOS error domains and numbers, never stderr text."""
+    diagnostic = {"stage": "open", "exitCode": launched.returncode}
+    match = re.search(rb"Error Domain=(NSOSStatusErrorDomain|NSPOSIXErrorDomain|NSCocoaErrorDomain|RBSRequestErrorDomain|FBSOpenApplicationServiceErrorDomain) Code=(-?\d{1,10})\b",
+                      (launched.stderr or b"")[:8192])
+    if match:
+        diagnostic.update(domain=match[1].decode("ascii"), domainCode=int(match[2]))
+    return diagnostic
+
+
 def run_helper(args, out, timeout=180):
     """Run LINE Reader.app through LaunchServices so macOS attributes access to
     LINE's folders (and any permission prompt) to that named app, never to this
@@ -42,31 +52,47 @@ def run_helper(args, out, timeout=180):
     cmd = ["/usr/bin/open", "-W", "-n", "-g", "-j"]
     # Test builds of the helper read these; the installed helper ignores its environment.
     cmd += [x for k, v in os.environ.items() if k.startswith("LINE_READER_TEST_") for x in ("--env", f"{k}={v}")]
-    # One deadline covers both LaunchServices and result polling. A failed
-    # `open` cannot produce a helper result; do not hide an immediate launch
-    # failure behind another full timeout. Never include stderr or exception
-    # strings here: they can contain host paths or other private diagnostics.
+    # One deadline covers both LaunchServices and result polling.
     deadline = time.monotonic() + timeout
+    result = os.path.join(out, "result.json")
     try:
         launched = subprocess.run(cmd + ["-a", HELPER_APP, "--args", *args, "--out", out],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise SystemExit(json.dumps({"error": "LINE Reader launch timed out", "code": "HELPER_TIMEOUT"})) from None
-    except OSError:
-        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED"})) from None
+        raise SystemExit(json.dumps({"error": "LINE Reader launch timed out", "code": "HELPER_TIMEOUT",
+                                     "diagnostic": {"stage": "open"}})) from None
+    except OSError as exc:
+        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED",
+                                     "diagnostic": {"stage": "spawn", "errno": exc.errno}})) from None
     if launched.returncode != 0:
-        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED"}))
+        # A short-lived helper may already have written a specific failure.
+        # Check once, without polling or accepting a snapshot on a failed open.
+        diagnostic = launch_diagnostic(launched)
+        try:
+            with open(result, encoding="utf-8") as f:
+                failed = json.load(f)
+        except (OSError, ValueError):
+            failed = None
+        if isinstance(failed, dict) and failed.get("ok") is False:
+            error = failed.get("error")
+            if error in ("SOURCE_DIRECTORY_MISSING", "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING",
+                         "SOURCE_AMBIGUOUS", "SOURCE_UNAVAILABLE", "SNAPSHOT_BUSY"):
+                raise SystemExit(json.dumps({"error": "LINE Reader: " + error, "code": error,
+                                             "diagnostic": {**diagnostic, "stage": "helper"}}))
+        raise SystemExit(json.dumps({"error": "LINE Reader could not be launched", "code": "HELPER_LAUNCH_FAILED",
+                                     "diagnostic": diagnostic}))
     # `open -W` returns early when the helper exits first, so wait for its result.
-    result = os.path.join(out, "result.json")
     while not os.path.exists(result):
         if time.monotonic() > deadline:
             raise SystemExit(json.dumps({"error": "LINE Reader did not finish", "code": "HELPER_TIMEOUT",
+                "diagnostic": {"stage": "result", "exitCode": 0},
                 "hint": "check the Mac that runs LINE for an unanswered LINE Reader permission prompt"}))
         time.sleep(0.05)
     with open(result, encoding="utf-8") as f:
         res = json.load(f)
     if not res.get("ok"):
-        raise SystemExit(json.dumps({"error": f"LINE Reader: {res.get('error')}"}, ensure_ascii=False))
+        raise SystemExit(json.dumps({"error": f"LINE Reader: {res.get('error')}",
+                                     "diagnostic": {"stage": "helper", "exitCode": 0}}, ensure_ascii=False))
     return res
 
 

@@ -24,13 +24,15 @@ finally:
 
 
 class LaunchFailureTests(unittest.TestCase):
-    def invoke(self, effect=None, returncode=0, times=(0, 1)):
+    def invoke(self, effect=None, returncode=0, times=(0, 1), stderr=b"", result=None):
         with tempfile.TemporaryDirectory(prefix="reader-launch-unit-") as folder:
             app = Path(folder) / "Synthetic Reader.app"
             app.mkdir()
+            if result is not None:
+                Path(folder, "result.json").write_text(result)
             with patch.object(reader, "HELPER_APP", str(app)), \
                     patch.object(reader.subprocess, "run", side_effect=effect,
-                                 return_value=subprocess.CompletedProcess([], returncode)) as run, \
+                                 return_value=subprocess.CompletedProcess([], returncode, stderr=stderr)) as run, \
                     patch.object(reader.time, "monotonic", side_effect=times), \
                     patch.object(reader.time, "sleep") as sleep:
                 with self.assertRaises(SystemExit) as failure:
@@ -42,16 +44,38 @@ class LaunchFailureTests(unittest.TestCase):
                 return body
 
     def test_nonzero_open_status_fails_immediately_without_result_polling(self):
-        self.assertEqual(self.invoke(returncode=1)["code"], "HELPER_LAUNCH_FAILED")
+        body = self.invoke(returncode=1, stderr=b"private-path Error Domain=NSOSStatusErrorDomain Code=-10827 fake-secret")
+        self.assertEqual(body["code"], "HELPER_LAUNCH_FAILED")
+        self.assertEqual(body["diagnostic"], {"stage": "open", "exitCode": 1,
+                                              "domain": "NSOSStatusErrorDomain", "domainCode": -10827})
+        self.assertNotIn("fake-secret", str(body))
+
+    def test_existing_specific_failure_wins_over_nonzero_open(self):
+        for code in ("SOURCE_ACCESS_DENIED", "SNAPSHOT_BUSY"):
+            body = self.invoke(returncode=1, result=json.dumps({"ok": False, "error": code}))
+            self.assertEqual(body["code"], code)
+            self.assertEqual(body["diagnostic"], {"stage": "helper", "exitCode": 1})
+
+    def test_untrusted_or_success_result_cannot_mask_failed_launch(self):
+        for result in ('{"ok":true}', '{"ok":false,"error":"private-path"}', 'incomplete'):
+            body = self.invoke(returncode=2, result=result, stderr=b"Error Domain=private-path Code=-1")
+            self.assertEqual(body["code"], "HELPER_LAUNCH_FAILED")
+            self.assertEqual(body["diagnostic"], {"stage": "open", "exitCode": 2})
 
     def test_os_error_is_sanitized(self):
-        self.assertEqual(self.invoke(effect=OSError("private-path fake-secret"))["code"], "HELPER_LAUNCH_FAILED")
+        body = self.invoke(effect=OSError(13, "private-path fake-secret"))
+        self.assertEqual(body["code"], "HELPER_LAUNCH_FAILED")
+        self.assertEqual(body["diagnostic"], {"stage": "spawn", "errno": 13})
 
     def test_subprocess_timeout_is_sanitized(self):
-        self.assertEqual(self.invoke(effect=subprocess.TimeoutExpired("private-path fake-secret", 1))["code"], "HELPER_TIMEOUT")
+        body = self.invoke(effect=subprocess.TimeoutExpired("private-path fake-secret", 1))
+        self.assertEqual(body["code"], "HELPER_TIMEOUT")
+        self.assertEqual(body["diagnostic"], {"stage": "open"})
 
     def test_result_poll_uses_original_launch_deadline(self):
-        self.assertEqual(self.invoke(returncode=0)["code"], "HELPER_TIMEOUT")
+        body = self.invoke(returncode=0)
+        self.assertEqual(body["code"], "HELPER_TIMEOUT")
+        self.assertEqual(body["diagnostic"], {"stage": "result", "exitCode": 0})
 
 
 if __name__ == "__main__":
