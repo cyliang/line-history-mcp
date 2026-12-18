@@ -35,7 +35,7 @@ It runs the collector every 60 seconds, only for explicitly enabled native
 conversations. It does not install a login item or launch daemon. Keep the
 process running when continuous collection is wanted. `sync` performs one
 pass. Run `--help` for the administrative CLI equivalents.
-`status` prints counts, stable internal IDs and fixed diagnostic codes; it omits
+`status` prints counts, stable internal IDs and sanitized source diagnostics. It omits
 conversation/account labels, import filenames and message samples. Detailed
 history and import previews are available only through explicit query/preview
 operations and the local management page.
@@ -185,8 +185,29 @@ directory does not exist), `SOURCE_ACCESS_DENIED` (macOS/filesystem denied
 access), `SOURCE_DATABASE_MISSING` (no eligible main DB in a readable
 directory), and `SOURCE_AMBIGUOUS` (multiple candidates). These diagnostics do
 not prove cloud/login state. The reader never compensates by choosing the
-largest file or guessing a different account's database. A helper launch failure
-also stops the source; a bounded helper timeout can retry.
+largest file or guessing a different account's database.
+
+### Automatic retries and local diagnostics
+
+For `HELPER_LAUNCH_FAILED` and `HELPER_TIMEOUT`, each source retries on the
+first background pass after 1, 2, 4, 8, then 15 minutes. Further failures
+keep the 15-minute delay. The retry time survives a restart. A successful
+read resets the delay. **立即同步指定對話** and CLI `sync` bypass the wait
+while respecting active leases and stopped sources. Sources already marked
+`stopped` by older builds still need **恢復來源並重試** once.
+
+Check **同步健康** in the management page or run `node dist/history/index.js status`.
+`nextRetryAt` applies to the current delay. Each source retains its ten most
+recent collector failures in `failures`, newest first, even after recovery.
+Each entry gives the timestamp, category, count in the helper retry sequence,
+and any retry time calculated at that point. When available, `diagnostic`
+identifies the failed stage (spawning or waiting for `open`, waiting for
+the result, a helper-reported failure, or the reader process), the exit
+code of `open`, OS errno or a known macOS error domain and numeric code.
+The exit code describes the launcher and cannot establish whether the helper
+started. A specific native failure such as `SOURCE_ACCESS_DENIED` takes
+precedence over a generic launch failure. The detailed history stays local
+and is omitted from MCP responses.
 
 For a trusted local setup diagnosis, `node dist/history/index.js source-inspect`
 reports only entry counts and file-extension categories from the configured DB

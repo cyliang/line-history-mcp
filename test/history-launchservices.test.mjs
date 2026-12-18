@@ -62,6 +62,16 @@ os._exit(0)
     process.env.LINE_HISTORY_PYTHON = python;
     const reader = new DesktopReader(15_000);
     process.env.LINE_READER_TEST_KEY = '';
+    process.env.LINE_READER_TEST_HOME = join(folder, 'missing-home');
+    mkdirSync(process.env.LINE_READER_TEST_HOME);
+    await assert.rejects(reader.inspectSource(), error => {
+      assert.equal(error.code, 'SOURCE_DIRECTORY_MISSING');
+      assert.equal(error.diagnostic?.stage, 'helper');
+      assert.ok(Number.isInteger(error.diagnostic.exitCode));
+      assert.equal(JSON.stringify(error).includes(folder), false);
+      return true;
+    });
+    process.env.LINE_READER_TEST_HOME = home;
     const metadata = await reader.inspectSource();
     assert.equal(metadata.scope, 'line-desktop-db-directory');
     assert.equal(metadata.extensionCounts.edb, 1);

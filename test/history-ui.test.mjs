@@ -78,6 +78,23 @@ const nativeCatalog = () => ({ accountId: 'native-account', version: 'synthetic/
 const checks = p => descendants(p.get('nativeConversationList')).filter(e => e.tag === 'input');
 const savedChat = (nativeChatId, enabled) => ({ id: 'saved-' + nativeChatId, accountId: 'saved-account', name: 'Same Name', nativeChatId, collected: enabled });
 
+test('retry time and private diagnostic history are distinct from current source health', async () => {
+  const p = page();
+  await p.ready;
+  const source = { id: 'test', state: 'retry', errorCode: 'HELPER_LAUNCH_FAILED', nextRetryAt: '2026-01-01T00:01:00Z',
+    failures: [{ at: '2026-01-01T00:00:00Z', code: 'HELPER_LAUNCH_FAILED', count: 2,
+      diagnostic: { stage: 'open', exitCode: 1, domain: 'NSOSStatusErrorDomain', domainCode: -10827 } }] };
+  p.data.sources.push(source);
+  await p.call('refresh');
+  assert.match(p.get('sources').textContent, /等待重試.*連續失敗 2 次.*預計重試/);
+  assert.match(p.get('sources').textContent, /open 結束碼 1.*NSOSStatusErrorDomain -10827/);
+  assert.doesNotMatch(p.get('sources').textContent, /恢復來源並重試/);
+  Object.assign(source, { state: 'active', errorCode: null, nextRetryAt: null });
+  await p.call('refresh');
+  assert.match(p.get('sources').textContent, /可同步.*最近失敗紀錄.*HELPER_LAUNCH_FAILED/);
+  assert.doesNotMatch(p.get('sources').textContent, /等待重試|預計重試|連續失敗/);
+});
+
 test('native chats load directly and same-name selection uses stable IDs without manual setup or another discovery', async () => {
   let p;
   p = page((path, options) => {

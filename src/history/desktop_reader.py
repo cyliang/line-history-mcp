@@ -24,8 +24,9 @@ MAIN_DB_SELECTION = "unique-nonhidden-edb-v2"
 
 
 class ReaderError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, diagnostic=None):
         self.code = code
+        self.diagnostic = diagnostic
         super().__init__(code)
 
 
@@ -157,6 +158,20 @@ def cleanup_orphan_snapshots():
             pass
 
 
+def helper_diagnostic(value):
+    """Do not forward arbitrary fields, exception text, stderr or host paths."""
+    if not isinstance(value, dict) or value.get("stage") not in ("spawn", "open", "result", "helper"):
+        return None
+    safe = {"stage": value["stage"]}
+    for key in ("exitCode", "errno"):
+        if type(value.get(key)) is int:
+            safe[key] = value[key]
+    if value.get("domain") in ("NSOSStatusErrorDomain", "NSPOSIXErrorDomain", "NSCocoaErrorDomain",
+                               "RBSRequestErrorDomain", "FBSOpenApplicationServiceErrorDomain") and type(value.get("domainCode")) is int:
+        safe.update(domain=value["domain"], domainCode=value["domainCode"])
+    return safe
+
+
 def run_reader_helper(upstream, command, folder, extra=None):
     """Share bounded upstream launch/error handling without private error text."""
     try:
@@ -166,18 +181,19 @@ def run_reader_helper(upstream, command, folder, extra=None):
             failure = json.loads(str(exc))
         except ValueError:
             failure = {}
-        fixed_codes = {"HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT", "SOURCE_DIRECTORY_MISSING",
+        diagnostic = helper_diagnostic(failure.get("diagnostic")) if isinstance(failure, dict) else None
+        fixed_codes = {"HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT", "SOURCE_UNAVAILABLE", "SOURCE_DIRECTORY_MISSING",
                        "SOURCE_ACCESS_DENIED", "SOURCE_DATABASE_MISSING", "SOURCE_AMBIGUOUS", "SNAPSHOT_BUSY"}
         helper_code = failure.get("code") if isinstance(failure, dict) else None
         helper_error = failure.get("error") if isinstance(failure, dict) else None
         if isinstance(helper_code, str) and helper_code in fixed_codes:
-            raise ReaderError(helper_code) from None
+            raise ReaderError(helper_code, diagnostic) from None
         if isinstance(helper_error, str) and helper_error.removeprefix("LINE Reader: ") in fixed_codes:
-            raise ReaderError(helper_error.removeprefix("LINE Reader: ")) from None
+            raise ReaderError(helper_error.removeprefix("LINE Reader: "), diagnostic) from None
         if helper_error in (f"LINE Reader: unknown command or arguments: {command}",
                             f"unknown command or arguments: {command}"):
-            raise ReaderError("HELPER_UPGRADE_REQUIRED") from None
-        raise ReaderError("SOURCE_UNAVAILABLE") from None
+            raise ReaderError("HELPER_UPGRADE_REQUIRED", diagnostic) from None
+        raise ReaderError("SOURCE_UNAVAILABLE", diagnostic) from None
 
 
 def inspect_source(upstream):
@@ -292,7 +308,7 @@ def main():
             result = read_verified(upstream, chat_ids)
         print(json.dumps(result, ensure_ascii=False))
     except ReaderError as exc:
-        print(json.dumps({"error": exc.code, "code": exc.code}))
+        print(json.dumps({"error": exc.code, "code": exc.code, "diagnostic": exc.diagnostic}))
         sys.exit(1)
     except Exception:
         # Exception strings can contain private paths, SQL values, and tokens.

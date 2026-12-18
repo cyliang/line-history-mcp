@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { DesktopSnapshot, ImportInput, ParsedMessage, Principal, SearchOptions } from "./types.js";
+import { readFailures, recordFailure } from "./source-failures.js";
 
 export class HistoryError extends Error {
   constructor(public code: string) { super(code.toUpperCase()); this.code = code.toUpperCase(); this.name = "HistoryError"; }
@@ -567,9 +568,17 @@ export class HistoryStore {
       return { deleted: true };
     });
   }
-  sources() {
-    return this.all(`SELECT id,account_id AS accountId,native_account_id AS nativeAccountId,state,last_success AS lastSuccess,
-      last_attempt AS lastAttempt,error_code AS errorCode,checkpoint,last_version AS lastVersion FROM sources ORDER BY rowid`);
+  sources(): Row[] {
+    return this.all(`SELECT s.id,s.account_id AS accountId,s.native_account_id AS nativeAccountId,s.state,s.last_success AS lastSuccess,
+      s.last_attempt AS lastAttempt,s.error_code AS errorCode,s.checkpoint,s.last_version AS lastVersion,m.value AS history
+      FROM sources s LEFT JOIN meta m ON m.key='source_failures:'||s.id ORDER BY s.rowid`).map(({ history, ...s }) => {
+        const failures = readFailures(history);
+        const nextRetryAt = s.state === "retry" && failures[0]?.at === s.lastAttempt ? failures[0]?.retryAt : null;
+        return { ...s, failures, nextRetryAt };
+      });
+  }
+  private sourceFailures(sourceId: string) {
+    return readFailures(this.get("SELECT value FROM meta WHERE key=?", "source_failures:" + sourceId)?.value);
   }
   configureSource(accountId: string, nativeAccountId: string) {
     idRequired(nativeAccountId);
@@ -583,12 +592,18 @@ export class HistoryStore {
       return this.sources().find(s => s.accountId === accountId)!;
     });
   }
-  claimSource(sourceId: string, owner: string, ttlMs = 300000) {
+  claimSource(sourceId: string, owner: string, ttlMs = 300000, manual = false) {
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 3600000 || !owner) fail("invalid_lease");
     const token = randomUUID();
     return this.tx(() => {
-      const source = this.get("SELECT state,lease_until FROM sources WHERE id=?", sourceId) ?? fail("source_not_found");
+      const source = this.get("SELECT state,lease_until,last_attempt FROM sources WHERE id=?", sourceId) ?? fail("source_not_found");
       if (source.state === "stopped" || Number(source.lease_until ?? 0) > Date.now()) return null;
+      // Check under the lease transaction so a second worker cannot use stale
+      // scheduling information after the first worker fails and releases.
+      if (!manual && source.state === "retry") {
+        const last = this.sourceFailures(sourceId)[0];
+        if (last?.retryAt && last.at === source.last_attempt && Date.parse(last.retryAt) > Date.now()) return null;
+      }
       this.run("UPDATE sources SET lease_token=?,lease_until=? WHERE id=?", token, Date.now() + ttlMs, sourceId);
       return token;
     });
@@ -605,7 +620,7 @@ export class HistoryStore {
     this.run("UPDATE sources SET state='active',error_code=NULL WHERE id=?", sourceId);
     return this.sources().find(s => s.id === sourceId)!;
   }
-  recordSourceFailure(sourceId: string, code: string, stopped: boolean, leaseToken?: string) {
+  recordSourceFailure(sourceId: string, code: string, stopped: boolean, leaseToken?: string, diagnostic?: unknown) {
     // Codes are a fixed diagnostic category; never persist paths, key material,
     // raw stderr or source message contents in general diagnostics.
     if (!/^[A-Z][A-Z0-9_]{0,79}$/.test(code)) fail("invalid_error_code");
@@ -613,7 +628,14 @@ export class HistoryStore {
       const source = this.get("SELECT * FROM sources WHERE id=?", sourceId) ?? fail("source_not_found");
       this.checkLease(source, leaseToken);
       if (source.state === "stopped" && !stopped) fail("source_stopped");
-      this.run("UPDATE sources SET state=?,last_attempt=?,error_code=? WHERE id=?", stopped ? "stopped" : "retry", now(), code, sourceId);
+      const previous = this.sourceFailures(sourceId);
+      const continuing = source.state === "retry" && previous[0]?.at === source.last_attempt;
+      const failures = recordFailure(previous, code, continuing, stopped, diagnostic);
+      this.run("UPDATE sources SET state=?,last_attempt=?,error_code=? WHERE id=?", stopped ? "stopped" : "retry", failures[0].at, failures[0].code, sourceId);
+      // Optional v1 metadata. A successful snapshot resets the active retry
+      // via sources.state, without destroying the bounded diagnostic history.
+      this.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "source_failures:" + sourceId, json(failures));
     });
     return this.sources().find(s => s.id === sourceId) ?? fail("source_not_found");
   }

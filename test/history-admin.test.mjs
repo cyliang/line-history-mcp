@@ -7,10 +7,11 @@ import { HISTORY_TOOLS, invokeHistoryTool } from '../dist/history/mcp.js';
 
 async function fixture(t, readDiscovery = async () => ({ accountId: 'synthetic-native-account', version: 'synthetic/1', conversations: [] })) {
   const store = new HistoryStore(':memory:');
-  let discoveries = 0, syncs = 0;
+  let discoveries = 0;
+  const syncs = [];
   const server = createAdminServer(store, {
     discover: async () => { discoveries++; return readDiscovery(); },
-  }, { tick: async () => { syncs++; } });
+  }, { tick: async options => { syncs.push(options); } });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const port = server.address().port;
   t.after(async () => {
@@ -42,8 +43,21 @@ async function fixture(t, readDiscovery = async () => ({ accountId: 'synthetic-n
       req.end(bytes);
     });
   }
-  return { store, call, port, discoveries: () => discoveries, syncs: () => syncs };
+  return { store, call, port, discoveries: () => discoveries, syncs };
 }
+
+test('management sync requests an immediate pass and shows sanitized retry history', async t => {
+  const { store, call, syncs } = await fixture(t);
+  const account = store.createAccount('Synthetic account');
+  const source = store.configureSource(account.id, 'synthetic-native-account');
+  store.recordSourceFailure(source.id, 'HELPER_LAUNCH_FAILED', false, undefined,
+    { stage: 'spawn', errno: 13, stderr: 'private-path' });
+  const { value } = await call('/api/state');
+  assert.deepEqual(value.sources[0].failures[0].diagnostic, { stage: 'spawn', errno: 13 });
+  assert.ok(value.sources[0].nextRetryAt);
+  assert.equal((await call('/api/sync', {})).status, 200);
+  assert.deepEqual(syncs, [{ manual: true }]);
+});
 
 test('local management opens without login and never returns client credentials', async t => {
   const f = await fixture(t);

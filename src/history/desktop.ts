@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Snapshot } from "./types.js";
+import { safeDiagnostic } from "./source-failures.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export type DesktopSnapshot = Snapshot;
@@ -31,7 +32,12 @@ export interface SourceInspection {
   knownMissing: string[];
 }
 export class DesktopReaderError extends Error {
-  constructor(public readonly code: string) { super(code); this.name = "DesktopReaderError"; }
+  readonly diagnostic;
+  constructor(public readonly code: string, detail?: unknown) {
+    super(code);
+    this.name = "DesktopReaderError";
+    this.diagnostic = safeDiagnostic(detail);
+  }
 }
 
 export class DesktopReader {
@@ -49,11 +55,11 @@ export class DesktopReader {
       const chunks: Buffer[] = [];
       let bytes = 0;
       let settled = false;
-      const fail = (code: string) => {
+      const fail = (code: string, detail?: unknown) => {
         if (settled) return;
         settled = true;
         child.kill();
-        reject(new DesktopReaderError(code));
+        reject(new DesktopReaderError(code, detail));
       };
       child.stdout.on("data", (chunk: Buffer) => {
         bytes += chunk.length;
@@ -66,10 +72,10 @@ export class DesktopReader {
       child.on("error", () => fail("READER_UNAVAILABLE"));
       child.on("close", (status, signal) => {
         if (settled) return;
-        if (signal) { fail("HELPER_TIMEOUT"); return; }
+        if (signal) { fail("HELPER_TIMEOUT", { stage: "reader" }); return; }
         try {
           const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (status !== 0 || result.code) fail(typeof result.code === "string" ? result.code : "READER_FAILED");
+          if (status !== 0 || result.code) fail(typeof result.code === "string" ? result.code : "READER_FAILED", result.diagnostic);
           else { settled = true; resolve(result as T); }
         } catch { fail("READER_FAILED"); }
       });

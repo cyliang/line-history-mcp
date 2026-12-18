@@ -109,7 +109,7 @@ export function createAdminServer(store: HistoryStore, reader: Pick<DesktopReade
         const a = z.object({ accountId: short, nativeAccountId: short }).strict().parse(data);
         store.bindAccount(a.accountId, a.nativeAccountId); result = store.configureSource(a.accountId, a.nativeAccountId);
       } else if (path === '/api/sync') {
-        z.object({}).strict().parse(data); await collector.tick(); result = { ok: true };
+        z.object({}).strict().parse(data); await collector.tick({ manual: true }); result = { ok: true };
       } else {
         const parts = path.split('/');
         if (parts.length !== 5) throw new Error('NOT_FOUND');

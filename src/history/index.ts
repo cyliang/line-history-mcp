@@ -79,7 +79,7 @@ async function main(): Promise<void> {
         for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void server.close().then(() => process.exit(0)); });
         break;
       }
-      case 'sync': await collector.tick(); out(store.sources()); break;
+      case 'sync': await collector.tick({ manual: true }); out(store.sources()); break;
       case 'account-create': out(store.createAccount(required(0))); break;
       case 'conversation-create': out(store.createConversation(required(0), required(1))); break;
       case 'client-create': out(store.createClient(required(0))); break;
@@ -100,7 +100,8 @@ async function main(): Promise<void> {
       case 'status': out({
         accountCount: store.accounts().length,
         conversations: store.adminConversations().map(({ id, collected }) => ({ id, collected })),
-        sources: store.sources().map(({ id, state, lastSuccess, lastAttempt, errorCode }) => ({ id, state, lastSuccess, lastAttempt, errorCode })),
+        sources: store.sources().map(({ id, state, lastSuccess, lastAttempt, errorCode, nextRetryAt, failures }) =>
+          ({ id, state, lastSuccess, lastAttempt, errorCode, nextRetryAt, failures })),
         batches: store.batches({ summary: true }).map(({ id, state, count, issueCount, candidateCount }) => ({ id, state, count, issueCount, candidateCount })),
       }); break;
       case 'backup': store.backup(resolve(required(0))); out({ ok: true }); break;

@@ -6,7 +6,10 @@ imports. The trusted reader transiently sees the full encrypted account
 snapshot and decryption key; only selected conversations enter application
 storage. No key, attachment key, arbitrary file path, raw snapshot or original
 import is returned through MCP. No message/key/token exception strings enter
-general diagnostics; only fixed error codes are logged.
+general diagnostics. The local source history retains up to ten failures
+per source with timestamps, retry counts, fixed codes, stages and known OS
+error domains with numeric status values. Raw stderr and exception text
+are discarded. MCP health omits this diagnostic history.
 
 ## Principals and boundaries
 

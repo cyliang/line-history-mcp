@@ -56,10 +56,10 @@ const errorLabels = {
   SOURCE_DIRECTORY_MISSING: '找不到目前 reader 支援的 LINE 資料目錄，請確認此 Mac 的 LINE Desktop 版本與資料位置。',
   SOURCE_DATABASE_MISSING: '來源目錄可讀，但找不到支援的主資料庫。請確認 LINE Desktop 的本機資料已建立。',
   SOURCE_ACCESS_DENIED: 'macOS 拒絕讀取 LINE 資料。請檢查 LINE Reader 的資料存取權限，再手動重試。',
-  HELPER_LAUNCH_FAILED: 'LINE Reader 未能啟動。請檢查 helper 安裝與 macOS 執行權限。',
+  HELPER_LAUNCH_FAILED: 'LINE Reader 啟動時發生錯誤。若持續失敗，請檢查安裝與 macOS 執行權限。',
   KEY_UNAVAILABLE: '尚無可用的 LINE 資料庫金鑰，請先完成來源設定。手機文字匯入仍可使用。',
   DECRYPT_FAILED: 'LINE 資料庫金鑰無法解密目前來源，請檢查金鑰與登入帳號。',
-  HELPER_TIMEOUT: '讀取 LINE 對話清單逾時，請確認系統提示後重新讀取。',
+  HELPER_TIMEOUT: 'LINE Reader 逾時，請確認是否有待回應的系統提示。',
   CHAT_UNAVAILABLE: '這個對話已不在目前的 LINE 清單，請重新讀取清單。',
   RESPONSE_LIMIT: '資料量超過一次顯示上限，請縮小管理資料範圍後重試。',
   OPERATION_FAILED: '操作未完成，請重新整理並檢查來源狀態或檔案格式。',
@@ -211,6 +211,25 @@ async function refresh() {
   }); empty($('batches'), '尚未匯入文字檔。預覽資料會保留為待確認批次。');
   $('sources').replaceChildren(); state.sources.forEach(s => {
     const e = row($('sources'), stateLabel(s.state), s.id); e.append(node('p', '最後成功：' + date(s.lastSuccess) + (s.errorCode ? ' · ' + s.errorCode : '')));
+    if (s.errorCode && errorLabels[s.errorCode]) e.append(node('p', errorLabels[s.errorCode], 'hint'));
+    if (s.nextRetryAt) e.append(node('p', '連續失敗 ' + s.failures[0].count + ' 次 · 預計重試：' + date(s.nextRetryAt)));
+    if (s.failures?.length) {
+      const details = node('details');
+      details.append(node('summary', '最近失敗紀錄（' + s.failures.length + '）'));
+      const stages = { spawn: '呼叫 open', open: '等待 open', result: '等待結果', helper: 'LINE Reader 回報', reader: '讀取程序' };
+      for (const failure of s.failures) {
+        const d = failure.diagnostic;
+        const info = [date(failure.at), failure.code];
+        if (d) {
+          info.push(stages[d.stage]);
+          if (d.exitCode != null) info.push('open 結束碼 ' + d.exitCode);
+          if (d.errno != null) info.push('errno ' + d.errno);
+          if (d.domain) info.push(d.domain + ' ' + d.domainCode);
+        }
+        details.append(node('p', info.join(' · '), 'hint'));
+      }
+      e.append(details);
+    }
     if (s.state === 'stopped') action(e, '恢復來源並重試', async () => { await api('sources/' + s.id + '/resume', {}); await api('sync', {}); await refresh(); });
   }); empty($('sources'), '勾選 LINE 對話後會自動建立同步來源。手機文字匯入也可獨立使用。');
   $('clients').replaceChildren(); state.clients.forEach(c => {

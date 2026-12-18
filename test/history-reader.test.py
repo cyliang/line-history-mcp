@@ -54,6 +54,18 @@ def database():
 
 
 class ExtractionTests(unittest.TestCase):
+    def test_helper_diagnostics_are_filtered_before_leaving_python(self):
+        safe = {"stage": "open", "exitCode": 1, "domain": "NSOSStatusErrorDomain", "domainCode": -10827}
+        def failed(_args, _folder):
+            raise SystemExit(json.dumps({"code": "HELPER_LAUNCH_FAILED", "error": "private path",
+                                         "diagnostic": {**safe, "stderr": "private path", "errno": "private"}}))
+        with self.assertRaises(reader.ReaderError) as caught:
+            reader.run_reader_helper(types.SimpleNamespace(run_helper=failed), "verified-snapshot", "unused")
+        self.assertEqual(caught.exception.diagnostic, safe)
+        self.assertIsNone(reader.helper_diagnostic({"stage": "private"}))
+        self.assertEqual(reader.helper_diagnostic({"stage": "spawn", "errno": 13, "domain": "private", "domainCode": 1}),
+                         {"stage": "spawn", "errno": 13})
+
     def test_launch_error_categories_survive_product_adapter(self):
         for code in ("HELPER_LAUNCH_FAILED", "HELPER_TIMEOUT"):
             def unavailable(_args, _folder):

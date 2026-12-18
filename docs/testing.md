@@ -30,6 +30,7 @@ npm pack --dry-run
 | history-desktop-selection | atomic account/source/conversation selection, idempotency, same-name identities, existing history/grants, rollback and stopped sources |
 | history-desktop-catalog | transient discovery cache, concurrent reads, expiry/account changes, invalid identities and offline unchecking |
 | history-integration | actual SDK client → stdio child server → SQLite → ACL reply; live revoke; collector retry/stop/resume, late history and selection changes during a read |
+| history-retry | persisted helper backoff, recovery and reset, manual sync, lease fencing, bounded local diagnostics, atomic failure writes and MCP isolation |
 | history-cli | real CLI init/import/grant/withdraw/backup lifecycle; private status summaries; initialization without a management token |
 | history-ui | automatic state and native-list loading, checkbox identity/error recovery, import preview identity, multiline/unsupported evidence and stale responses |
 
@@ -70,8 +71,9 @@ success for that path. CI installs the dependency and tests it on macOS.
 complete TypeScript → Python → upstream LaunchServices `open` → temporary test
 helper → FIFO synthetic key → AES encrypted DB/WAL path, checking discovery,
 selected-only multiline extraction, missing key and missing chat. It checks
-keyless directory metadata through the same chain and confirms private
-filenames are reduced to counts. It never
+keyless directory metadata through the same chain, verifies a missing-directory
+failure reaches the adapter with a sanitized stage and launcher exit code,
+and confirms private filenames are reduced to counts. It never
 uses the production helper, real home data or Keychain. Without its environment
 flag the test reports a skip in the ordinary Node suite.
 
